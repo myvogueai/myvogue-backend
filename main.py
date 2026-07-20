@@ -138,12 +138,34 @@ if openai and OPENAI_API_KEY:
 # ------------------------------
 # 6) INIT Firebase
 # ------------------------------
-if not firebase_admin._apps:
-    cred = credentials.Certificate(GOOGLE_CREDENTIALS)
-    firebase_admin.initialize_app(cred, {"storageBucket": FIREBASE_BUCKET})
+# ENGINE_LAB_OFFLINE=1 (or missing credentials file) allows importing scoring
+# helpers for fixture-based Engine Lab without a real Firebase project.
+_cred_path = (GOOGLE_CREDENTIALS or "").strip()
+_CRED_OK = bool(_cred_path) and os.path.isfile(_cred_path)
+_LAB_OFFLINE = os.getenv("ENGINE_LAB_OFFLINE", "").strip().lower() in ("1", "true", "yes") or not _CRED_OK
 
-db = firestore.client()
-bucket = storage.bucket(FIREBASE_BUCKET)
+if not firebase_admin._apps:
+    if _CRED_OK:
+        cred = credentials.Certificate(GOOGLE_CREDENTIALS)
+        firebase_admin.initialize_app(cred, {"storageBucket": FIREBASE_BUCKET})
+    else:
+        firebase_admin.initialize_app(options={"projectId": "myvogue-engine-lab-offline"})
+
+if _CRED_OK:
+    db = firestore.client()
+    bucket = storage.bucket(FIREBASE_BUCKET)
+else:
+    class _OfflineFirestore:
+        def collection(self, *args, **kwargs):
+            raise RuntimeError(
+                "Firestore unavailable: set GOOGLE_APPLICATION_CREDENTIALS "
+                "or use Engine Lab fixtures (ENGINE_LAB_OFFLINE)."
+            )
+
+    db = _OfflineFirestore()
+    bucket = None
+    if _LAB_OFFLINE:
+        print("[firebase] offline/lab mode — scoring available, Firestore disabled")
 
 # ------------------------------
 # 7) INIT Google Vision (SafeSearch)
@@ -164,6 +186,19 @@ if vision is not None:
 FREE_OUTFIT_LIMIT = int(os.getenv("FREE_OUTFIT_LIMIT", "8"))
 QUICKPAIR_FREE_DAILY_LIMIT = int(os.getenv("QUICKPAIR_FREE_DAILY_LIMIT", "2"))  # free: max 2 QuickPair/giorno (feature "quickpair")
 OUTFIT_SCAN_PREMIUM_DAILY_LIMIT = int(os.getenv("OUTFIT_SCAN_DAILY_LIMIT", "5"))
+
+# Enumeration + selection (validated Engine Lab combo). Default OFF = baseline.
+# Enable: OUTFIT_ENUM_SELECTION=1 (or true/yes). Rollback: set to 0/false.
+OUTFIT_ENUM_SELECTION = os.getenv("OUTFIT_ENUM_SELECTION", "false").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
+
+
+def outfit_enum_selection_enabled() -> bool:
+    """Single switch for uniform shoe enum + weighted candidate selection."""
+    return bool(OUTFIT_ENUM_SELECTION)
 
 
 def check_and_increment_quota_or_raise(userId: str, feature: str, limit_free: int | None = None):
@@ -705,7 +740,17 @@ def normalize_color(c: str | None) -> str:
     return x
 
 def are_compatible(c1, c2):
+    """True se i colori possono coesistere nello stesso outfit.
+
+    Product policy: outfit monocromatici sono consentiti — colori identici
+    (dopo normalize) sono compatibili, allineati a color_relation_score /
+    _score_visual_balance. Colori sconosciuti restano incompatibili.
+    """
     c1, c2 = normalize_color(c1), normalize_color(c2)
+    if c1 == "sconosciuto" or c2 == "sconosciuto":
+        return False
+    if c1 == c2:
+        return True
     return c2 in BASIC_COLORS.get(c1, []) or c1 in BASIC_COLORS.get(c2, [])
 
 
@@ -2501,24 +2546,52 @@ def outfit_score(
 
     TODO(future diversity): penalità ripetizione itemIds vs storico, forzare 2–3 alternative,
     diversità silhouette — solo se senza query Firestore extra o refactor ampio (oggi: avoid_recent / excludeIds / refreshSeed).
+
+    Engine Lab: when a TraceSession is active, named contributions are recorded in
+    sink.last_breakdown (and optionally sink.contributions if commit_next_score).
+    Numeric result is unchanged.
     """
     score = 0.0
+    parts: dict[str, float] = {}
+
+    def _add(key: str, value: float) -> float:
+        v = float(value)
+        parts[key] = parts.get(key, 0.0) + v
+        return v
 
     # =========================
     # 1) Compatibilità colore (graduata)
     # =========================
     if piece and shoes:
-        score += color_relation_score(_color_raw_for_score_v1(piece), _color_raw_for_score_v1(shoes)) * 1.4
+        score += _add(
+            "color_pair_piece_shoes",
+            color_relation_score(_color_raw_for_score_v1(piece), _color_raw_for_score_v1(shoes)) * 1.4,
+        )
     if top and bottom:
-        score += color_relation_score(_color_raw_for_score_v1(top), _color_raw_for_score_v1(bottom)) * 1.4
+        score += _add(
+            "color_pair_top_bottom",
+            color_relation_score(_color_raw_for_score_v1(top), _color_raw_for_score_v1(bottom)) * 1.4,
+        )
     if bottom and shoes:
-        score += color_relation_score(_color_raw_for_score_v1(bottom), _color_raw_for_score_v1(shoes)) * 1.4
+        score += _add(
+            "color_pair_bottom_shoes",
+            color_relation_score(_color_raw_for_score_v1(bottom), _color_raw_for_score_v1(shoes)) * 1.4,
+        )
     if top and layer:
-        score += color_relation_score(_color_raw_for_score_v1(top), _color_raw_for_score_v1(layer)) * 0.7
+        score += _add(
+            "color_pair_top_layer",
+            color_relation_score(_color_raw_for_score_v1(top), _color_raw_for_score_v1(layer)) * 0.7,
+        )
     if bottom and layer:
-        score += color_relation_score(_color_raw_for_score_v1(bottom), _color_raw_for_score_v1(layer)) * 0.7
+        score += _add(
+            "color_pair_bottom_layer",
+            color_relation_score(_color_raw_for_score_v1(bottom), _color_raw_for_score_v1(layer)) * 0.7,
+        )
     if piece and layer:
-        score += color_relation_score(_color_raw_for_score_v1(piece), _color_raw_for_score_v1(layer)) * 0.7
+        score += _add(
+            "color_pair_piece_layer",
+            color_relation_score(_color_raw_for_score_v1(piece), _color_raw_for_score_v1(layer)) * 0.7,
+        )
 
     # =========================
     # 2) Bias cromatico
@@ -2529,7 +2602,7 @@ def outfit_score(
                 continue
             raw = _color_raw_for_score_v1(it)
             if raw and normalize_color(raw) in prefer_palette:
-                score += 0.25
+                score += _add("palette_bias", 0.25)
 
     # =========================
     # 3) Peso stilistico reale
@@ -2543,44 +2616,64 @@ def outfit_score(
     )
 
     if style_eff:
-        score += _score_real_shoes(shoes, style_eff)
-        score += _score_real_toplayer(layer, style_eff, target_season)
-        score += _score_shoes_layer_combo(shoes, layer, style_eff)
-        score += _light_formality_tune(shoes, layer, style_eff)
+        score += _add("shoes", _score_real_shoes(shoes, style_eff))
+        score += _add("toplayer", _score_real_toplayer(layer, style_eff, target_season))
+        score += _add("shoes_layer_combo", _score_shoes_layer_combo(shoes, layer, style_eff))
+        score += _add("formality_tune", _light_formality_tune(shoes, layer, style_eff))
 
-    score += _score_visual_balance(
-        top=top,
-        bottom=bottom,
-        piece=piece,
-        shoes=shoes,
-        layer=layer,
-        target_style=style_eff,
-        target_season=target_season,
+    score += _add(
+        "visual_balance",
+        _score_visual_balance(
+            top=top,
+            bottom=bottom,
+            piece=piece,
+            shoes=shoes,
+            layer=layer,
+            target_style=style_eff,
+            target_season=target_season,
+        ),
     )
 
-    score += _score_base_item_fit(
-        base_item=base_item,
-        top=top,
-        bottom=bottom,
-        piece=piece,
-        shoes=shoes,
-        layer=layer
+    score += _add(
+        "base_item_fit",
+        _score_base_item_fit(
+            base_item=base_item,
+            top=top,
+            bottom=bottom,
+            piece=piece,
+            shoes=shoes,
+            layer=layer
+        ),
     )
 
     if base_item and target_style:
         base_style = normalize_stile(base_item.get("stile"))
         target_norm = normalize_stile(target_style)
         if base_style and target_norm and base_style != target_norm:
-            score -= 1.5
+            score += _add("style_mismatch", -1.5)
 
     if apply_archetype:
-        score += archetype_combo_bonus(
-            {"top": top, "bottom": bottom, "shoes": shoes, "layer": layer, "piece": piece},
-            target_style,
-            base_item,
+        score += _add(
+            "archetype_bonus",
+            archetype_combo_bonus(
+                {"top": top, "bottom": bottom, "shoes": shoes, "layer": layer, "piece": piece},
+                target_style,
+                base_item,
+            ),
         )
 
-    score += _pattern_mix_penalty(top, bottom, piece, shoes, layer)
+    score += _add("pattern_penalty", _pattern_mix_penalty(top, bottom, piece, shoes, layer))
+
+    try:
+        from engine_lab.context import TraceSession
+        sink = TraceSession.current()
+        if sink is not None:
+            sink.last_breakdown = dict(parts)
+            if sink.commit_next_score:
+                sink.adopt_breakdown(parts)
+                sink.commit_next_score = False
+    except Exception:
+        pass
 
     return score
 
@@ -2653,9 +2746,11 @@ def _pick_best_shoe_for_outfit(
     prefer_palette: list[str] | None = None,
     target_style: str | None = None,
 ):
-    """Sceglie la scarpa con outfit_score più alto; tie-break casuale solo tra pari."""
+    """Sceglie la scarpa: argmax score (baseline) oppure uniforme se OUTFIT_ENUM_SELECTION."""
     if not compat_s:
         return None
+    if outfit_enum_selection_enabled():
+        return rnd.choice(list(compat_s))
     scored = [
         (
             outfit_score(
@@ -3683,185 +3778,87 @@ async def genera_outfit(
                     db.collection("outfits").document(f"{userId}_{stile_l_req}").set(response_premium)
                     return JSONResponse(content=response_premium)
 
-            # === FALLBACK MANUALE (Premium) ===
-            topbase  = [a for a in articoli if a.get("categoria") == "topBase"]
-            toplayer = [a for a in articoli if a.get("categoria") == "topLayer"]
-            bottom   = [a for a in articoli if a.get("categoria") == "bottom"]
-            scarpe   = [a for a in articoli if a.get("categoria") == "scarpe"]
-            pezzo    = [a for a in articoli if a.get("categoria") == "pezzoUnico"]
-
-            if not scarpe or (not pezzo and (not topbase or not bottom)):
-                missing = []
-                if len(scarpe) < 1: missing.append("scarpe")
-                if len(pezzo) < 1 and len(topbase) < 1: missing.append("topBase")
-                if len(pezzo) < 1 and len(bottom)  < 1: missing.append("bottom")
-                return JSONResponse(
-                    content={
-                        "error": "FEW_ITEMS",
-                        "message": "Pochi articoli per questo stile.",
-                        "lang": lang,
-                        "missing": missing,
-                        "counts": {
-                            "topBase":    len(topbase),
-                            "topLayer":   len(toplayer),
-                            "bottom":     len(bottom),
-                            "scarpe":     len(scarpe),
-                            "pezzoUnico": len(pezzo),
-                        }
-                    },
-                    status_code=200
-                )
-
-            # storico outfit → evita ripetizioni
+            # === FALLBACK MANUALE (Premium) — via run_outfit_core (Engine Lab) ===
             hist_ref = db.collection("outfitHistory").document(f"{userId}_{stile_l_req}")
             hist_doc = hist_ref.get()
             recent_ids = set((hist_doc.to_dict().get("recentIds") or [])[-10:]) if hist_doc.exists else set()
-
-            topbase  = avoid_recent(topbase,  recent_ids)
-            bottom   = avoid_recent(bottom,   recent_ids)
-            scarpe   = avoid_recent(scarpe,   recent_ids)
-            toplayer = avoid_recent(toplayer, recent_ids)
-            pezzo    = avoid_recent(pezzo,    recent_ids)
-
-            # (Punto 4) escludi capi già mostrati in UI — soft: fallback per categoria se l'esclusione azzera il pool
-            topbase  = _exclude(topbase,  exclude_set) or topbase
-            toplayer = _exclude(toplayer, exclude_set) or toplayer
-            bottom   = _exclude(bottom,   exclude_set) or bottom
-            scarpe   = _exclude(scarpe,   exclude_set) or scarpe
-            pezzo    = _exclude(pezzo,    exclude_set) or pezzo
-
-            # Seed deterministico (Punto 5)
             seed_material = refreshSeed or str(time.time())
-            rnd = random.Random(seed_material)
 
-            candidati = []
+            from contextlib import nullcontext
+            from engine_lab.adapters import build_outfit_run_record
+            from engine_lab.context import trace_session
+            from engine_lab.engines.outfit_core import run_outfit_core
+            from engine_lab.lab_sink import emit_run_record, lab_enabled
 
-            # pezzo unico
-            # pezzo unico
-            if pezzo and scarpe:
-                for p in rnd.sample(pezzo, k=min(len(pezzo), 12)):
-                    sample_shoes = rnd.sample(scarpe, k=min(len(scarpe), 12))
-                    compat_shoes_p = [
-                        sh for sh in sample_shoes
-                        if are_compatible(_color_for_compat(p), _color_for_compat(sh))
-                    ]
-                    if not compat_shoes_p:
-                        compat_shoes_p = [
-                            sh for sh in scarpe
-                            if are_compatible(_color_for_compat(p), _color_for_compat(sh))
-                        ]
-                    if not compat_shoes_p:
-                        continue
-                    for sh in compat_shoes_p:
-                        compat_layers = [
-                            l for l in toplayer
-                            if are_compatible(_color_for_compat(p), _color_for_compat(l))
-                        ]
-                        cand_layer, score = _best_layer_for_outfit(
-                            compat_layers,
-                            piece=p,
-                            shoes=sh,
-                            prefer_palette=prefer_palette,
-                            target_style=stile_l_req,
-                            target_season=stagione_l,
+            _lab_cm = trace_session() if lab_enabled() else nullcontext()
+            with _lab_cm:
+                _outfit_core = run_outfit_core(
+                    articoli,
+                    stile=stile_l_req,
+                    stagione=stagione_l,
+                    seed=seed_material,
+                    prefer_palette=prefer_palette,
+                    exclude_ids=exclude_set,
+                    recent_ids=recent_ids,
+                    max_outfits=maxOutfits,
+                    lang=lang,
+                    mode="top_k",
+                )
+
+            if not _outfit_core.ok:
+                counts = (_outfit_core.meta or {}).get("categoryCounts") or {}
+                if _outfit_core.error == "FEW_ITEMS":
+                    missing = []
+                    if counts.get("scarpe", 0) < 1:
+                        missing.append("scarpe")
+                    if counts.get("pezzoUnico", 0) < 1 and counts.get("topBase", 0) < 1:
+                        missing.append("topBase")
+                    if counts.get("pezzoUnico", 0) < 1 and counts.get("bottom", 0) < 1:
+                        missing.append("bottom")
+                    return JSONResponse(
+                        content={
+                            "error": "FEW_ITEMS",
+                            "message": "Pochi articoli per questo stile.",
+                            "lang": lang,
+                            "missing": missing,
+                            "counts": {
+                                "topBase": counts.get("topBase", 0),
+                                "topLayer": counts.get("topLayer", 0),
+                                "bottom": counts.get("bottom", 0),
+                                "scarpe": counts.get("scarpe", 0),
+                                "pezzoUnico": counts.get("pezzoUnico", 0),
+                            },
+                        },
+                        status_code=200,
+                    )
+                return JSONResponse(
+                    content={"error": "Impossibile generare un outfit coerente.", "lang": lang}
+                )
+
+            topK = _outfit_core.top_k
+            if lab_enabled():
+                try:
+                    emit_run_record(
+                        build_outfit_run_record(
+                            _outfit_core,
+                            request={
+                                "stile": stile_l_req,
+                                "stagione": stagione_l,
+                                "lang": lang,
+                                "seed": seed_material,
+                                "maxOutfits": maxOutfits,
+                                "userId": userId,
+                                "premium": True,
+                            },
+                            inventory={
+                                "source": "firestore",
+                                "userId": userId,
+                                "itemCount": len(articoli),
+                            },
                         )
-                        candidati.append({
-                            "score": score,
-                            "outfit": {
-                                "pezzoUnico": p,
-                                "top": None,
-                                "bottom": None,
-                                "layer": cand_layer,
-                                "shoes": sh
-                            }
-                        })
-
-            # top + bottom
-            if topbase and bottom and scarpe:
-                sample_tops = rnd.sample(topbase, k=min(len(topbase), 16))
-                sample_bottoms = bottom if len(bottom) <= 20 else rnd.sample(bottom, 20)
-                sample_shoes = scarpe if len(scarpe) <= 20 else rnd.sample(scarpe, 20)
-
-                for t in sample_tops:
-                    compat_b = [
-                        b for b in sample_bottoms
-                        if are_compatible(_color_for_compat(t), _color_for_compat(b))
-                    ]
-                    if not compat_b:
-                        compat_b = [
-                            b for b in bottom
-                            if are_compatible(_color_for_compat(t), _color_for_compat(b))
-                        ]
-                    if not compat_b:
-                        continue
-
-                    for b in compat_b:
-                        compat_s = [
-                            s for s in sample_shoes
-                            if are_compatible(_color_for_compat(b), _color_for_compat(s))
-                        ]
-                        if not compat_s:
-                            compat_s = [
-                                s for s in scarpe
-                                if are_compatible(_color_for_compat(b), _color_for_compat(s))
-                            ]
-                        if not compat_s:
-                            continue
-
-                        compat_l = [
-                            l for l in toplayer
-                            if (
-                                are_compatible(_color_for_compat(l), _color_for_compat(t)) or
-                                are_compatible(_color_for_compat(l), _color_for_compat(b))
-                            )
-                        ]
-
-                        sh = _pick_best_shoe_for_outfit(
-                            compat_s,
-                            rnd,
-                            top=t,
-                            bottom=b,
-                            prefer_palette=prefer_palette,
-                            target_style=stile_l_req,
-                        )
-                        if sh is None:
-                            continue
-                        cand_layer, score = _best_layer_for_outfit(
-                            compat_l,
-                            top=t,
-                            bottom=b,
-                            shoes=sh,
-                            prefer_palette=prefer_palette,
-                            target_style=stile_l_req,
-                            target_season=stagione_l,
-                        )
-
-                        candidati.append({
-                            "score": score,
-                            "outfit": {
-                                "pezzoUnico": None,
-                                "top": t,
-                                "bottom": b,
-                                "layer": cand_layer,
-                                "shoes": sh
-                            }
-                        })
-
-            # valida + ordina + dedup
-            candidati = [c for c in candidati if _is_valid_outfit(c["outfit"])]
-            candidati.sort(key=lambda x: x["score"], reverse=True)
-
-            seen, dedup = set(), []
-            for c in candidati:
-                s = _sig(c["outfit"])
-                if s in seen:
-                    continue
-                seen.add(s)
-                dedup.append(c)
-                if len(dedup) >= maxOutfits:
-                    break
-
-            topK = dedup
+                    )
+                except Exception as _lab_ex:
+                    print(f"[ENGINE_LAB] outfit emit skipped: {_lab_ex}")
 
             # ---- SANDBOX AI FASHION JUDGE (solo dev — USE_GPT_SANDBOX) ------
             # Intercetta i top-5 candidati prima della presentazione finale.
@@ -3878,12 +3875,7 @@ async def genera_outfit(
                     content={"error": "Impossibile generare un outfit coerente.", "lang": lang}
                 )
 
-            if refreshSeed and len(topK) > 1:
-                try:
-                    shift = int(sha256(refreshSeed.encode()).hexdigest(), 16) % len(topK)
-                    topK = topK[shift:] + topK[:shift]
-                except Exception:
-                    pass
+            # refreshSeed rotation already applied inside run_outfit_core when seed is set
 
             # GPT come giudice finale: sceglie solo tra i migliori candidati locali (max 5).
             if USE_GPT and not noAI:
@@ -4080,17 +4072,42 @@ async def genera_outfit(
             for it in articoli:
                 it.setdefault("id", it.get("docId"))
 
-            # categorie
-            topbase  = [a for a in articoli if a.get("categoria") == "topBase"]
-            toplayer = [a for a in articoli if a.get("categoria") == "topLayer"]
-            bottom   = [a for a in articoli if a.get("categoria") == "bottom"]
-            scarpe   = [a for a in articoli if a.get("categoria") == "scarpe"]
-            pezzo    = [a for a in articoli if a.get("categoria") == "pezzoUnico"]
+            # storico + generazione via run_outfit_core (Engine Lab)
+            hist_ref = db.collection("outfitHistory").document(f"{userId}_{stile_l}")
+            hist_doc = hist_ref.get()
+            recent_ids = set((hist_doc.to_dict().get("recentIds") or [])[-10:]) if hist_doc.exists else set()
+            seed_material = refreshSeed or str(time.time())
 
-            if not scarpe or (not pezzo and (not topbase or not bottom)):
+            from contextlib import nullcontext
+            from engine_lab.adapters import build_outfit_run_record
+            from engine_lab.context import trace_session
+            from engine_lab.engines.outfit_core import run_outfit_core
+            from engine_lab.lab_sink import emit_run_record, lab_enabled
+
+            _lab_cm = trace_session() if lab_enabled() else nullcontext()
+            with _lab_cm:
+                _outfit_core = run_outfit_core(
+                    articoli,
+                    stile=stile_l,
+                    stagione=stagione_l,
+                    seed=seed_material,
+                    prefer_palette=prefer_palette,
+                    exclude_ids=exclude_set,
+                    recent_ids=recent_ids,
+                    max_outfits=1,
+                    lang=lang,
+                    mode="best",
+                )
+
+            if not _outfit_core.ok:
                 rollback_free_daily_if_any(userId)
+                err_msg = (
+                    "Pochi articoli per generare l'outfit di oggi."
+                    if _outfit_core.error == "FEW_ITEMS"
+                    else "Impossibile generare un outfit coerente."
+                )
                 return JSONResponse(content={
-                    "error": "Pochi articoli per generare l'outfit di oggi.",
+                    "error": err_msg,
                     "freeDaily": {
                         "date": free_choice["date"],
                         "assigned": assigned,
@@ -4100,136 +4117,31 @@ async def genera_outfit(
                     "premium": False
                 })
 
-            # storico outfit → evita ripetizioni
-            hist_ref = db.collection("outfitHistory").document(f"{userId}_{stile_l}")
-            hist_doc = hist_ref.get()
-            recent_ids = set((hist_doc.to_dict().get("recentIds") or [])[-10:]) if hist_doc.exists else set()
-
-            topbase  = avoid_recent(topbase,  recent_ids)
-            bottom   = avoid_recent(bottom,   recent_ids)
-            scarpe   = avoid_recent(scarpe,   recent_ids)
-            toplayer = avoid_recent(toplayer, recent_ids)
-            pezzo    = avoid_recent(pezzo,    recent_ids)
-
-            # (Punto 4) escludi capi già mostrati in UI — soft: fallback per categoria se l'esclusione azzera il pool
-            topbase  = _exclude(topbase,  exclude_set) or topbase
-            toplayer = _exclude(toplayer, exclude_set) or toplayer
-            bottom   = _exclude(bottom,   exclude_set) or bottom
-            scarpe   = _exclude(scarpe,   exclude_set) or scarpe
-            pezzo    = _exclude(pezzo,    exclude_set) or pezzo
-
-            # Seed deterministico (Punto 5)
-            seed_material = refreshSeed or str(time.time())
-            rnd = random.Random(seed_material)
-
-            best, best_score = None, -1.0
-
-            # pezzo unico
-            # pezzo unico
-            if pezzo and scarpe:
-                for p in rnd.sample(pezzo, k=min(len(pezzo), 12)):
-                    sample_shoes_p = rnd.sample(scarpe, k=min(len(scarpe), 12))
-                    compat_shoes_p = [
-                        sh for sh in sample_shoes_p
-                        if are_compatible(_color_for_compat(p), _color_for_compat(sh))
-                    ]
-                    if not compat_shoes_p:
-                        compat_shoes_p = [
-                            sh for sh in scarpe
-                            if are_compatible(_color_for_compat(p), _color_for_compat(sh))
-                        ]
-                    if not compat_shoes_p:
-                        continue
-                    for sh in compat_shoes_p:
-                        compat_layers = [
-                            l for l in toplayer
-                            if are_compatible(_color_for_compat(p), _color_for_compat(l))
-                        ]
-                        cand_layer, score = _best_layer_for_outfit(
-                            compat_layers,
-                            piece=p,
-                            shoes=sh,
-                            prefer_palette=prefer_palette,
-                            target_style=stile_l,
-                            target_season=stagione_l,
+            best = _outfit_core.selected
+            best_score = _outfit_core.selected_score if _outfit_core.selected_score is not None else -1.0
+            if lab_enabled():
+                try:
+                    emit_run_record(
+                        build_outfit_run_record(
+                            _outfit_core,
+                            request={
+                                "stile": stile_l,
+                                "stagione": stagione_l,
+                                "lang": lang,
+                                "seed": seed_material,
+                                "userId": userId,
+                                "premium": False,
+                            },
+                            inventory={
+                                "source": "firestore",
+                                "userId": userId,
+                                "itemCount": len(articoli),
+                            },
                         )
+                    )
+                except Exception as _lab_ex:
+                    print(f"[ENGINE_LAB] free outfit emit skipped: {_lab_ex}")
 
-                        if score > best_score:
-                            best_score, best = score, {
-                                "pezzoUnico": p,
-                                "top": None,
-                                "bottom": None,
-                                "layer": cand_layer,
-                                "shoes": sh
-                            }
-
-            # top + bottom
-            if topbase and bottom and scarpe:
-                sample_tops = rnd.sample(topbase, k=min(len(topbase), 16))
-                sample_bottoms = bottom if len(bottom) <= 20 else rnd.sample(bottom, 20)
-                sample_shoes = scarpe if len(scarpe) <= 20 else rnd.sample(scarpe, 20)
-
-                for t in sample_tops:
-                    compat_b = [
-                        b for b in sample_bottoms
-                        if are_compatible(_color_for_compat(t), _color_for_compat(b))
-                    ]
-                    if not compat_b:
-                        compat_b = [
-                            b for b in bottom
-                            if are_compatible(_color_for_compat(t), _color_for_compat(b))
-                        ]
-                    if not compat_b:
-                        continue
-
-                    for b in compat_b:
-                        compat_s = [
-                            s for s in sample_shoes
-                            if are_compatible(_color_for_compat(b), _color_for_compat(s))
-                        ]
-                        if not compat_s:
-                            compat_s = [
-                                s for s in scarpe
-                                if are_compatible(_color_for_compat(b), _color_for_compat(s))
-                            ]
-                        if not compat_s:
-                            continue
-
-                        compat_l = [
-                            l for l in toplayer
-                            if (
-                                are_compatible(_color_for_compat(l), _color_for_compat(t)) or
-                                are_compatible(_color_for_compat(l), _color_for_compat(b))
-                            )
-                        ]
-                        sh = _pick_best_shoe_for_outfit(
-                            compat_s,
-                            rnd,
-                            top=t,
-                            bottom=b,
-                            prefer_palette=prefer_palette,
-                            target_style=stile_l,
-                        )
-                        if sh is None:
-                            continue
-                        cand_layer, score = _best_layer_for_outfit(
-                            compat_l,
-                            top=t,
-                            bottom=b,
-                            shoes=sh,
-                            prefer_palette=prefer_palette,
-                            target_style=stile_l,
-                            target_season=stagione_l,
-                        )
-
-                        if score > best_score:
-                            best_score, best = score, {
-                                "pezzoUnico": None,
-                                "top": t,
-                                "bottom": b,
-                                "layer": cand_layer,
-                                "shoes": sh
-                            }
             if not best:
                 rollback_free_daily_if_any(userId)
                 return JSONResponse(content={
@@ -5076,384 +4988,100 @@ async def quickpair(
                 }
             )
 
-        _TOP_N = _QUICKPAIR_TOP_N_VARIANTS if multi_variant else _QUICKPAIR_TOP_N_SINGLE
-        _SCORE_MARGIN = 3.0
-        _QUICKPAIR_DOMINANCE_GAP = 0.38
-        top_candidates = []   # list of (score, candidate), sorted desc, max _TOP_N elements
-        _qp_bottom_score_audit: list = []
-        rnd = random.Random(time.time())
 
-        occasion_n = _normalize_quickpair_occasion((occasion or "").strip() or None)
+        # === QuickPair scoring/selection via run_quickpair_core (Engine Lab) ===
+        from contextlib import nullcontext
+        from engine_lab.adapters import build_quickpair_run_record
+        from engine_lab.context import trace_session
+        from engine_lab.engines.quickpair_core import run_quickpair_core
+        from engine_lab.lab_sink import emit_run_record, lab_enabled
 
-        def _occasion_bonus_qp(cand: dict) -> float:
-            if not occasion_n:
-                return 0.0
-            return _score_occasion_fit(
-                top=cand.get("top"),
-                bottom=cand.get("bottom"),
-                piece=cand.get("piece"),
-                layer=cand.get("layer"),
-                shoes=cand.get("shoes"),
-                occasion=occasion_n,
+        seed_material = str(time.time())
+        _lab_cm = trace_session() if lab_enabled() else nullcontext()
+        with _lab_cm:
+            _qp_core = run_quickpair_core(
+                items,
+                base,
+                stagione=stagione_l,
+                seed=seed_material,
+                occasion=(occasion or "").strip() or None,
+                selection=selection_l,
+                exclude_bottom_ids=exclude_bottom_set,
+                multi_variant=multi_variant,
+                lang=lang,
             )
 
-        def _upd(candidate, score):
-            adj = score + _occasion_bonus_qp(candidate)
-            top_candidates.append((adj, candidate))
-            top_candidates.sort(key=lambda x: x[0], reverse=True)
-            del top_candidates[_TOP_N:]
-
-        _QUICKPAIR_SHOE_K = 5
-
-        def _rank_shoe_candidates(compat_s, score_one_shoe):
-            if len(compat_s) <= _QUICKPAIR_SHOE_K:
-                return list(compat_s)
-            ranked = [(score_one_shoe(sh), sh) for sh in compat_s]
-            ranked.sort(key=lambda x: x[0], reverse=True)
-            return [sh for _, sh in ranked[:_QUICKPAIR_SHOE_K]]
-
-        if base.get("categoria") == "pezzoUnico":
-            for sh in scarpe:
-                if not are_compatible(_color_for_compat(base), _color_for_compat(sh)):
-                    continue
-                compat_layers = [l for l in topLayer if are_compatible(_color_for_compat(base), _color_for_compat(l))]
-                layer, sc = _best_layer_for_outfit(
-                    compat_layers,
-                    piece=base,
-                    shoes=sh,
-                    target_style=stile_l,
-                    target_season=stagione_l,
-                    base_item=base,
-                )
-                _upd({"base": base, "piece": base, "layer": layer, "shoes": sh, "top": None, "bottom": None}, sc)
-
-        elif base.get("categoria") == "topBase":
-            for b in (bottom if len(bottom) <= 25 else rnd.sample(bottom, 25)):
-                if not are_compatible(_color_for_compat(base), _color_for_compat(b)):
-                    continue
-
-                compat_l = [
-                    l for l in topLayer
-                    if are_compatible(_color_for_compat(l), _color_for_compat(base))
-                    or are_compatible(_color_for_compat(l), _color_for_compat(b))
-                ]
-
-                compat_s = [
-                    s for s in scarpe
-                    if are_compatible(_color_for_compat(b), _color_for_compat(s))
-                ]
-                if not compat_s:
-                    continue
-
-                def _pre_shoe_topbase(shoe):
-                    return outfit_score(
-                        top=base,
-                        bottom=b,
-                        shoes=shoe,
-                        layer=None,
-                        prefer_palette=None,
-                        target_style=stile_l,
-                        base_item=base,
-                        apply_archetype=False,
-                    )
-
-                for sh in _rank_shoe_candidates(compat_s, _pre_shoe_topbase):
-                    layer, sc = _best_layer_for_outfit(
-                        compat_l,
-                        top=base,
-                        bottom=b,
-                        shoes=sh,
-                        target_style=stile_l,
-                        target_season=stagione_l,
-                        base_item=base,
-                    )
-
-                    _cand_tb = {
-                        "base": base,
-                        "top": base,
-                        "bottom": b,
-                        "layer": layer,
-                        "shoes": sh,
-                        "piece": None,
-                    }
-                    _qp_debug_bottom_score_record(_qp_bottom_score_audit, sc, _cand_tb)
-                    _upd(_cand_tb, sc)
-
-        elif base.get("categoria") == "bottom":
-            for t in (topBase if len(topBase) <= 25 else rnd.sample(topBase, 25)):
-                if not are_compatible(_color_for_compat(t), _color_for_compat(base)):
-                    continue
-
-                compat_l = [
-                    l for l in topLayer
-                    if are_compatible(_color_for_compat(l), _color_for_compat(t))
-                    or are_compatible(_color_for_compat(l), _color_for_compat(base))
-                ]
-
-                compat_s = [
-                    s for s in scarpe
-                    if are_compatible(_color_for_compat(base), _color_for_compat(s))
-                ]
-                if not compat_s:
-                    continue
-
-                def _pre_shoe_bottom(shoe):
-                    return outfit_score(
-                        top=t,
-                        bottom=base,
-                        shoes=shoe,
-                        layer=None,
-                        prefer_palette=None,
-                        target_style=stile_l,
-                        base_item=base,
-                        apply_archetype=False,
-                    )
-
-                for sh in _rank_shoe_candidates(compat_s, _pre_shoe_bottom):
-                    layer, sc = _best_layer_for_outfit(
-                        compat_l,
-                        top=t,
-                        bottom=base,
-                        shoes=sh,
-                        target_style=stile_l,
-                        target_season=stagione_l,
-                        base_item=base,
-                    )
-
-                    _upd(
-                        {
-                            "base": base,
-                            "top": t,
-                            "bottom": base,
-                            "layer": layer,
-                            "shoes": sh,
-                            "piece": None
-                        },
-                        sc
-                    )
-
-        elif base.get("categoria") == "scarpe":
-            scarpe_pool = []
-            for p in (pezzo if len(pezzo) <= 30 else rnd.sample(pezzo, 30)):
-                if not are_compatible(_color_for_compat(p), _color_for_compat(base)):
-                    continue
-
-                compat_layers = [
-                    l for l in topLayer
-                    if are_compatible(_color_for_compat(p), _color_for_compat(l))
-                ]
-                layer, sc = _best_layer_for_outfit(
-                    compat_layers,
-                    piece=p,
-                    shoes=base,
-                    target_style=stile_l,
-                    target_season=stagione_l,
-                    base_item=base,
-                )
-
-                scarpe_pool.append((
-                    sc,
-                    {
-                        "base": base,
-                        "piece": p,
-                        "layer": layer,
-                        "shoes": base,
-                        "top": None,
-                        "bottom": None,
+        if not _qp_core.ok:
+            if _qp_core.error == "FEW_ITEMS":
+                counts = (_qp_core.error_payload or {}).get("counts") or {}
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "code": "FEW_ITEMS",
+                        "message": "Non ci sono abbastanza capi compatibili.",
+                        "counts": counts,
+                        "baseCategoria": base_cat,
                     },
-                ))
-
-            for t in (topBase if len(topBase) <= 20 else rnd.sample(topBase, 20)):
-                for b in (bottom if len(bottom) <= 20 else rnd.sample(bottom, 20)):
-                    if not (
-                        are_compatible(_color_for_compat(t), _color_for_compat(b))
-                        or are_compatible(_color_for_compat(b), _color_for_compat(base))
-                    ):
-                        continue
-
-                    compat_l = [
-                        l for l in topLayer
-                        if are_compatible(_color_for_compat(l), _color_for_compat(t))
-                        or are_compatible(_color_for_compat(l), _color_for_compat(b))
-                    ]
-                    layer, sc = _best_layer_for_outfit(
-                        compat_l,
-                        top=t,
-                        bottom=b,
-                        shoes=base,
-                        target_style=stile_l,
-                        target_season=stagione_l,
-                        base_item=base,
-                    )
-
-                    scarpe_pool.append((
-                        sc,
-                        {
-                            "base": base,
-                            "top": t,
-                            "bottom": b,
-                            "layer": layer,
-                            "shoes": base,
-                            "piece": None,
-                        },
-                    ))
-
-            scarpe_pool.sort(key=lambda x: x[0], reverse=True)
-            for sc, cand in scarpe_pool[:_TOP_N]:
-                _upd(cand, sc)
-
-        elif base.get("categoria") == "topLayer":
-            for t in (topBase if len(topBase) <= 20 else rnd.sample(topBase, 20)):
-                for b in (bottom if len(bottom) <= 20 else rnd.sample(bottom, 20)):
-                    compat_s = [
-                        s for s in scarpe
-                        if are_compatible(_color_for_compat(b), _color_for_compat(s))
-                    ]
-                    if not compat_s:
-                        continue
-
-                    def _pre_shoe_tl_tb(shoe):
-                        return outfit_score(
-                            top=t,
-                            bottom=b,
-                            shoes=shoe,
-                            layer=base,
-                            prefer_palette=None,
-                            target_style=stile_l,
-                            base_item=base,
-                            apply_archetype=False,
-                        )
-
-                    for sh in _rank_shoe_candidates(compat_s, _pre_shoe_tl_tb):
-                        sc = outfit_score(
-                            top=t,
-                            bottom=b,
-                            shoes=sh,
-                            layer=base,
-                            target_style=stile_l,
-                            base_item=base,
-                            apply_archetype=True,
-                        )
-
-                        _upd(
-                            {
-                                "base": base,
-                                "top": t,
-                                "bottom": b,
-                                "layer": base,
-                                "shoes": sh,
-                                "piece": None
-                            },
-                            sc
-                        )
-
-            for p in (pezzo if len(pezzo) <= 25 else rnd.sample(pezzo, 25)):
-                compat_s = [
-                    s for s in scarpe
-                    if are_compatible(_color_for_compat(p), _color_for_compat(s))
-                ]
-                if not compat_s:
-                    continue
-
-                def _pre_shoe_tl_piece(shoe):
-                    return outfit_score(
-                        piece=p,
-                        shoes=shoe,
-                        layer=base,
-                        prefer_palette=None,
-                        target_style=stile_l,
-                        base_item=base,
-                        apply_archetype=False,
-                    )
-
-                for sh in _rank_shoe_candidates(compat_s, _pre_shoe_tl_piece):
-                    sc = outfit_score(
-                        piece=p,
-                        shoes=sh,
-                        layer=base,
-                        target_style=stile_l,
-                        base_item=base,
-                        apply_archetype=True,
-                    )
-
-                    _upd(
-                        {
-                            "base": base,
-                            "piece": p,
-                            "layer": base,
-                            "shoes": sh,
-                            "top": None,
-                            "bottom": None
-                        },
-                        sc
-                    )
-
-        else:
-            raise HTTPException(
-                status_code=400,
-                detail={"code": "UNSUPPORTED_CATEGORY", "message": "Categoria del capo base non gestita."}
-            )
-
-        if base_cat == "topBase":
-            _qp_debug_bottom_score_audit_summary(_qp_bottom_score_audit)
-
-        if not top_candidates:
+                )
+            if _qp_core.error == "UNSUPPORTED_CATEGORY":
+                raise HTTPException(
+                    status_code=400,
+                    detail={"code": "UNSUPPORTED_CATEGORY", "message": "Categoria del capo base non gestita."},
+                )
             print("quickpair nessun best trovato")
             return JSONResponse(
                 content={"error": "Impossibile generare un outfit coerente.", "lang": lang}
             )
 
-        # topBase: al massimo un outfit per pantalone (miglior score per bottom_id)
-        if base_cat == "topBase":
-            _qp_by_bottom: dict[str, tuple[float, dict]] = {}
-            for sc, cand in top_candidates:
-                bid = _qp_item_id(cand.get("bottom"))
-                prev = _qp_by_bottom.get(bid)
-                if prev is None or sc > prev[0]:
-                    _qp_by_bottom[bid] = (sc, cand)
-            top_candidates = sorted(
-                _qp_by_bottom.values(), key=lambda x: x[0], reverse=True
-            )
+        if lab_enabled():
+            try:
+                emit_run_record(
+                    build_quickpair_run_record(
+                        _qp_core,
+                        request={
+                            "stagione": stagione_l,
+                            "lang": lang,
+                            "seed": seed_material,
+                            "occasion": occasion,
+                            "selection": selection_l,
+                            "baseId": baseId,
+                            "userId": userId,
+                            "variants": variants,
+                        },
+                        inventory={
+                            "source": "firestore",
+                            "userId": userId,
+                            "itemCount": len(items),
+                            "baseItemId": baseId,
+                        },
+                    )
+                )
+            except Exception as _lab_ex:
+                print(f"[ENGINE_LAB] quickpair emit skipped: {_lab_ex}")
+
+        top_candidates = list(_qp_core.top_candidates)
+        filtered = list(_qp_core.filtered)
+        best_score = _qp_core.best_score
+        occasion_n = _normalize_quickpair_occasion((occasion or "").strip() or None)
 
         print("=== TOP CANDIDATES AFTER DEDUP ===")
-
         for idx, candidate in enumerate(top_candidates, start=1):
             try:
                 score = candidate[0]
                 cand = candidate[1]
-                bottom = cand.get("bottom")
-                shoes = cand.get("shoes")
-
+                bottom_it = cand.get("bottom")
+                shoes_it = cand.get("shoes")
                 print(
                     f"#{idx} "
                     f"score={score:.2f} "
-                    f"bottom_id={_qp_item_id(bottom)} "
-                    f"bottom_nome={(bottom or {}).get('nome') or '-'} "
-                    f"shoes_id={_qp_item_id(shoes)} "
-                    f"shoes_nome={(shoes or {}).get('nome') or '-'}"
+                    f"bottom_id={_qp_item_id(bottom_it)} "
+                    f"bottom_nome={(bottom_it or {}).get('nome') or '-'} "
+                    f"shoes_id={_qp_item_id(shoes_it)} "
+                    f"shoes_nome={(shoes_it or {}).get('nome') or '-'}"
                 )
             except Exception as e:
                 print(f"LOG ERROR: {e}")
-
         print("=== END TOP CANDIDATES AFTER DEDUP ===")
-
-        best_score = top_candidates[0][0]
-
-        # Filtra per margine qualità: scarta candidati troppo distanti dal top
-        filtered = [(s, c) for s, c in top_candidates if s >= best_score - _SCORE_MARGIN]
-
-        pool_for_selection = filtered
-        explore_exclude_fallback = False
-        if selection_l == "explore" and exclude_bottom_set:
-            narrowed = [
-                (s, c) for s, c in filtered
-                if _qp_item_id(c.get("bottom")) not in exclude_bottom_set
-            ]
-            if narrowed:
-                pool_for_selection = narrowed
-            else:
-                explore_exclude_fallback = True
-
         print("=== QUICKPAIR AUDIT START baseId=%s multi_variant=%s ===" % (baseId, multi_variant))
         _qp_debug_log_top_candidates(top_candidates, limit=10)
         _qp_debug_log_scores_summary(top_candidates, best_score)
@@ -5546,58 +5174,22 @@ async def quickpair(
             print("quickpair best_score =", best_score)
             return JSONResponse(content=payload)
 
-        if len(pool_for_selection) == 1:
-            selected_score, best = pool_for_selection[0]
-            selected_rank = 1
-        else:
-            _use_dominance = selection_l != "explore"
-            _uniq = sorted({s for s, _ in pool_for_selection}, reverse=True)
-            if (
-                _use_dominance
-                and len(_uniq) >= 2
-                and (_uniq[0] - _uniq[1]) >= _QUICKPAIR_DOMINANCE_GAP
-            ):
-                selected_score, best = next((s, c) for s, c in pool_for_selection if s == _uniq[0])
-                selected_rank = 1
-            else:
-                _sc  = [s for s, _ in pool_for_selection]
-                _can = [c for _, c in pool_for_selection]
-                _min = min(_sc)
-                _w   = [s - _min + 0.1 for s in _sc]   # peso proporzionale, minimo 0.1
-                _idx = rnd.choices(range(len(pool_for_selection)), weights=_w, k=1)[0]
-                selected_score, best = pool_for_selection[_idx]
-                selected_rank = _idx + 1   # rank 1-based
+        selected_score = _qp_core.selected_score
+        best = _qp_core.selected
+        selected_rank = _qp_core.selected_rank or 1
+        debug_reason = _qp_core.debug_reason or ""
 
         _qp_debug_log_selected(
-            _qp_debug_selection_branch_label(
-                pool_for_selection,
-                _QUICKPAIR_DOMINANCE_GAP,
-                selection=selection_l,
-            ),
+            _qp_core.branch or "core",
             selected_score,
             best,
             selected_rank=selected_rank,
         )
         print("quickpair best trovato = True")
         print("quickpair best_score =", best_score)
-        print("quickpair selected_rank =", selected_rank, "of", len(pool_for_selection))
-        print("quickpair best payload =", {
-            "top":    (best.get("top") or {}).get("nome"),
-            "bottom": (best.get("bottom") or {}).get("nome"),
-            "piece":  (best.get("piece") or {}).get("nome"),
-            "layer":  (best.get("layer") or {}).get("nome"),
-            "shoes":  (best.get("shoes") or {}).get("nome"),
-        })
+        print("quickpair selected_rank =", selected_rank)
 
         fallback_level = 0
-        debug_reason = (
-            f"same_style_pool;base_cat={base.get('categoria')};"
-            f"items={len(items)};best_score={best_score:.4f};"
-            f"topCandidates={len(filtered)};explorePool={len(pool_for_selection)};"
-            f"exploreExcluded={len(exclude_bottom_set)};exploreExcludeFallback={int(explore_exclude_fallback)};"
-            f"selectedRank={selected_rank};"
-            f"selection={selection_l}"
-        )
         scores_payload = {"outfit": selected_score}
 
         primary_entry = _qp_build_variant_entry(

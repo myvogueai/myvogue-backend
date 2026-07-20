@@ -24,6 +24,7 @@ try:
     # Evita path credenziali invalido se la variabile è vuota ma presente.
     if not os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip():
         os.environ.pop("GOOGLE_APPLICATION_CREDENTIALS", None)
+    os.environ.setdefault("ENGINE_LAB_OFFLINE", "1")
     import main as _main  # noqa: F401
 except Exception as exc:  # pragma: no cover - ambiente senza deps/Firebase
     _main = None  # type: ignore[assignment]
@@ -125,6 +126,17 @@ def test_normalize_color_synonyms():
     assert _main.normalize_color("navy") == "navy"
     assert _main.normalize_color("cognac") == "marrone"
     assert _main.normalize_color("verde oliva") == "oliva"
+
+
+def test_are_compatible_allows_monochrome():
+    """Product policy: monochrome outfits are allowed."""
+    assert _main.are_compatible("nero", "nero") is True
+    assert _main.are_compatible("bianco", "bianco") is True
+    assert _main.are_compatible("nero", "bianco") is True  # still adjacent in BASIC_COLORS
+    assert _main.are_compatible("sconosciuto", "nero") is False
+    # Non-adjacent pair (giallo not in rosa list / rosa not in giallo as mutual? check)
+    # rosa list has bianco/grigio/blu/nero/beige — not giallo; giallo has blu/bianco/grigio/verde/nero/beige — not rosa
+    assert _main.are_compatible("rosa", "giallo") is False
 
 
 def test_effective_color_nome_vince_su_colore_db():

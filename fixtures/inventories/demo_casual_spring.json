@@ -1,0 +1,25 @@
+{
+  "id": "demo_casual_spring",
+  "stagione": "primavera",
+  "stileDefault": "casual",
+  "baseItemId": "tb1",
+  "items": [
+    {"docId": "tb1", "id": "tb1", "nome": "Maglietta bianca basic", "categoria": "topBase", "colore": "bianco", "stile": "casual", "stagione": "primavera"},
+    {"docId": "tb2", "id": "tb2", "nome": "Camicia azzurra", "categoria": "topBase", "colore": "azzurro", "stile": "casual", "stagione": "primavera"},
+    {"docId": "tb3", "id": "tb3", "nome": "Polo navy", "categoria": "topBase", "colore": "navy", "stile": "casual", "stagione": "primavera"},
+    {"docId": "tb4", "id": "tb4", "nome": "T-shirt grigia", "categoria": "topBase", "colore": "grigio", "stile": "casual", "stagione": "primavera"},
+    {"docId": "b1", "id": "b1", "nome": "Jeans denim blu", "categoria": "bottom", "colore": "blu", "stile": "casual", "stagione": "primavera"},
+    {"docId": "b2", "id": "b2", "nome": "Chino beige", "categoria": "bottom", "colore": "beige", "stile": "casual", "stagione": "primavera"},
+    {"docId": "b3", "id": "b3", "nome": "Pantaloni neri slim", "categoria": "bottom", "colore": "nero", "stile": "casual", "stagione": "primavera"},
+    {"docId": "b4", "id": "b4", "nome": "Jeans grigi", "categoria": "bottom", "colore": "grigio", "stile": "casual", "stagione": "primavera"},
+    {"docId": "sh1", "id": "sh1", "nome": "Sneaker bianche", "categoria": "scarpe", "colore": "bianco", "stile": "casual", "stagione": "primavera"},
+    {"docId": "sh2", "id": "sh2", "nome": "Sneaker nere", "categoria": "scarpe", "colore": "nero", "stile": "casual", "stagione": "primavera"},
+    {"docId": "sh3", "id": "sh3", "nome": "Mocassino marrone", "categoria": "scarpe", "colore": "marrone", "stile": "casual", "stagione": "primavera"},
+    {"docId": "sh4", "id": "sh4", "nome": "Sneaker navy", "categoria": "scarpe", "colore": "navy", "stile": "casual", "stagione": "primavera"},
+    {"docId": "l1", "id": "l1", "nome": "Giacca denim", "categoria": "topLayer", "colore": "blu", "stile": "casual", "stagione": "primavera"},
+    {"docId": "l2", "id": "l2", "nome": "Blazer navy", "categoria": "topLayer", "colore": "navy", "stile": "casual", "stagione": "primavera"},
+    {"docId": "l3", "id": "l3", "nome": "Cardigan beige", "categoria": "topLayer", "colore": "beige", "stile": "casual", "stagione": "primavera"},
+    {"docId": "p1", "id": "p1", "nome": "Vestito nero", "categoria": "pezzoUnico", "colore": "nero", "stile": "casual", "stagione": "primavera"},
+    {"docId": "p2", "id": "p2", "nome": "Tuta grigia", "categoria": "pezzoUnico", "colore": "grigio", "stile": "casual", "stagione": "primavera"}
+  ]
+}

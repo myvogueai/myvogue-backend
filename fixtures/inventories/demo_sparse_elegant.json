@@ -1,0 +1,12 @@
+{
+  "id": "demo_sparse_elegant",
+  "stagione": "autunno",
+  "stileDefault": "elegante",
+  "baseItemId": "eb1",
+  "items": [
+    {"docId": "et1", "id": "et1", "nome": "Camicia bianca", "categoria": "topBase", "colore": "bianco", "stile": "elegante", "stagione": "autunno"},
+    {"docId": "eb1", "id": "eb1", "nome": "Pantaloni neri formali", "categoria": "bottom", "colore": "nero", "stile": "elegante", "stagione": "autunno"},
+    {"docId": "es1", "id": "es1", "nome": "Oxford pelle nera", "categoria": "scarpe", "colore": "nero", "stile": "elegante", "stagione": "autunno"},
+    {"docId": "el1", "id": "el1", "nome": "Blazer nero", "categoria": "topLayer", "colore": "nero", "stile": "elegante", "stagione": "autunno"}
+  ]
+}

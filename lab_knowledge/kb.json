@@ -1,0 +1,812 @@
+{
+  "schemaVersion": "lab.kb.v1",
+  "updatedAt": "2026-07-20T21:00:52.415940+00:00",
+  "anomalies": {
+    "KB-effe38e6a642": {
+      "id": "KB-effe38e6a642",
+      "identityKey": "rule.same_color_hard_filter_vs_mono_bonus|static",
+      "detectorId": "rule.same_color_hard_filter_vs_mono_bonus",
+      "severity": "high",
+      "category": "rule_contradiction",
+      "title": "Hard color filter rejects C↔C while scoring rewards monochrome",
+      "hypothesis": "are_compatible / BASIC_COLORS have no self-loops, so identical colors are treated as incompatible at generation time, but visual_balance and color_relation explicitly reward intentional monochrome (total black/grey). This is an architectural inconsistency, not a documented fashion policy.",
+      "status": "open",
+      "firstSeenAt": "2026-07-20T18:56:40.939869+00:00",
+      "lastSeenAt": "2026-07-20T19:10:28.941088+00:00",
+      "lastSeenBatchId": "qa_batch_001_20260720T191028_3617e4",
+      "occurrenceCount": 3,
+      "batches": [
+        {
+          "batchId": "smoke_20260720T185640_5f5a66",
+          "seenAt": "2026-07-20T18:56:40.939869+00:00",
+          "source": "lab_out\\smoke\\runs.ndjson",
+          "confidence": 0.95,
+          "severity": "high",
+          "evidenceSummary": {
+            "runIdCount": 0,
+            "count": null,
+            "scope": "batch_static",
+            "colors": null,
+            "engine": null
+          }
+        },
+        {
+          "batchId": "smoke_20260720T185641_5f5a66",
+          "seenAt": "2026-07-20T18:56:41.232090+00:00",
+          "source": "lab_out\\smoke\\runs.ndjson",
+          "confidence": 0.95,
+          "severity": "high",
+          "evidenceSummary": {
+            "runIdCount": 0,
+            "count": null,
+            "scope": "batch_static",
+            "colors": null,
+            "engine": null
+          }
+        },
+        {
+          "batchId": "qa_batch_001_20260720T191028_3617e4",
+          "seenAt": "2026-07-20T19:10:28.941088+00:00",
+          "source": "lab_out\\qa_batch_001\\runs.ndjson",
+          "confidence": 0.95,
+          "severity": "high",
+          "evidenceSummary": {
+            "runIdCount": 0,
+            "count": null,
+            "scope": "batch_static",
+            "colors": null,
+            "engine": null
+          }
+        }
+      ],
+      "latestEvidence": {
+        "runIds": [],
+        "scope": "batch_static",
+        "policy": {
+          "hardFilter": {
+            "self_loops": false,
+            "identical_colors_compatible": false,
+            "mechanism": "c2 in BASIC_COLORS[c1] membership; no color lists itself"
+          },
+          "monoScoring": {
+            "identical_color_relation": 0.65,
+            "visual_balance_unique_neutral_bonus": 0.3,
+            "visual_balance_single_color_bonus": 0.5,
+            "comments": [
+              "monocromatico intenzionale (total black, total grey)",
+              "look monocromatico intenzionale"
+            ]
+          },
+          "summary": "BASIC_COLORS / are_compatible reject C↔C; visual_balance and color_relation reward monochrome (incl. total black)."
+        },
+        "batchRuns": 40
+      },
+      "latestRepro": {
+        "probe": "python -c \"from main import are_compatible; print(are_compatible('nero','nero'))\"",
+        "expectFalse": true,
+        "scoringComments": [
+          "monocromatico intenzionale (total black, total grey)",
+          "look monocromatico intenzionale"
+        ]
+      },
+      "suggestedNext": "Probe fixture fixtures/inventories/demo_sparse_elegant.json with fixed seeds; confirm nero↔nero pairs are starved by are_compatible while mono bonuses remain.",
+      "fingerprint": "rule.same_color_hard_filter_vs_mono_bonus|static"
+    },
+    "KB-57d46dbb0c06": {
+      "id": "KB-57d46dbb0c06",
+      "identityKey": "rule.selected_has_identical_color_pairs",
+      "detectorId": "rule.selected_has_identical_color_pairs",
+      "severity": "high",
+      "category": "rule_contradiction",
+      "title": "Selected outfits contain same-color pairs rejected by hard filter",
+      "hypothesis": "Outfits that include C↔C slot pairs were scored and selected, yet are_compatible(C,C) is False. They reached selection only via soft paths (probabilistic skip / alternate branches), while the hard filter still starves the same pairs elsewhere — inconsistent gate vs reward.",
+      "status": "open",
+      "firstSeenAt": "2026-07-20T18:56:40.939869+00:00",
+      "lastSeenAt": "2026-07-20T19:10:28.941088+00:00",
+      "lastSeenBatchId": "qa_batch_001_20260720T191028_3617e4",
+      "occurrenceCount": 3,
+      "batches": [
+        {
+          "batchId": "smoke_20260720T185640_5f5a66",
+          "seenAt": "2026-07-20T18:56:40.939869+00:00",
+          "source": "lab_out\\smoke\\runs.ndjson",
+          "confidence": 0.9,
+          "severity": "high",
+          "evidenceSummary": {
+            "runIdCount": 4,
+            "count": 4,
+            "scope": null,
+            "colors": {
+              "bianco": 4
+            },
+            "engine": "outfit"
+          }
+        },
+        {
+          "batchId": "smoke_20260720T185641_5f5a66",
+          "seenAt": "2026-07-20T18:56:41.232090+00:00",
+          "source": "lab_out\\smoke\\runs.ndjson",
+          "confidence": 0.9,
+          "severity": "high",
+          "evidenceSummary": {
+            "runIdCount": 4,
+            "count": 4,
+            "scope": null,
+            "colors": {
+              "bianco": 4
+            },
+            "engine": "outfit"
+          }
+        },
+        {
+          "batchId": "qa_batch_001_20260720T191028_3617e4",
+          "seenAt": "2026-07-20T19:10:28.941088+00:00",
+          "source": "lab_out\\qa_batch_001\\runs.ndjson",
+          "confidence": 0.9,
+          "severity": "high",
+          "evidenceSummary": {
+            "runIdCount": 20,
+            "count": 20,
+            "scope": null,
+            "colors": {
+              "bianco": 20
+            },
+            "engine": "outfit"
+          }
+        }
+      ],
+      "latestEvidence": {
+        "runIds": [
+          "803a8f98-56cb-4847-a66f-b161de0045a6",
+          "38c2a537-56af-424d-80c4-47ea5b554714",
+          "f6cb87dc-51e7-40a0-8e57-00c700598a6b",
+          "66c5c333-0384-4088-9f09-f56437692be1",
+          "dc7d62e4-beb8-4470-ba5f-8a8be1458ad8",
+          "c431dacc-2093-409a-b8f1-b08c05c8ee2e",
+          "38248cd9-bc16-4560-bd10-45274e93e739",
+          "6994e3d2-ce44-4760-b51a-4c3398734ad2",
+          "b0937901-8bed-43ef-8706-071e14f406ae",
+          "b9e0a85c-5273-48dd-bc74-be0e807508de",
+          "6f69e575-7780-497f-a447-df4baacacfd7",
+          "24a92ba9-0d2c-4fc6-86b4-53070811eaf7",
+          "5094627b-04e8-4936-bf73-d98272ccd564",
+          "9365ad3b-7c76-472a-814e-ccc44e6c0eda",
+          "8601dc3b-4251-4119-8671-b941fd797e41",
+          "117a5729-c39a-42e8-aca1-2fa136460943",
+          "d7995ced-89b2-428a-b82d-b11ec1e6aa3c",
+          "cd5c7d20-641f-4a7c-a125-22be6acb6976",
+          "a950104d-6bce-4516-a777-229c98f86586",
+          "813fbe50-446e-41f0-82cc-e21ea89694b3"
+        ],
+        "count": 20,
+        "colors": {
+          "bianco": 20
+        },
+        "samples": [
+          {
+            "runId": "803a8f98-56cb-4847-a66f-b161de0045a6",
+            "engine": "outfit",
+            "pairs": [
+              {
+                "slotA": "top",
+                "slotB": "shoes",
+                "color": "bianco"
+              }
+            ],
+            "itemIds": {
+              "pezzoUnico": null,
+              "top": "tb1",
+              "bottom": "b2",
+              "layer": "l1",
+              "shoes": "sh1"
+            },
+            "score": 10.878,
+            "visual_balance": 2.8000000000000003,
+            "repro": {
+              "engine": "outfit",
+              "runId": "803a8f98-56cb-4847-a66f-b161de0045a6",
+              "seed": "42-0",
+              "fixtureId": "demo_casual_spring",
+              "inventoryPath": "C:\\Users\\felic\\myvogue-backend\\fixtures\\inventories\\demo_casual_spring.json",
+              "request": {
+                "stile": "casual",
+                "stagione": "primavera",
+                "lang": "it"
+              }
+            }
+          },
+          {
+            "runId": "38c2a537-56af-424d-80c4-47ea5b554714",
+            "engine": "quickpair",
+            "pairs": [
+              {
+                "slotA": "top",
+                "slotB": "shoes",
+                "color": "bianco"
+              }
+            ],
+            "itemIds": {
+              "pezzoUnico": null,
+              "top": "tb1",
+              "bottom": "b2",
+              "layer": "l1",
+              "shoes": "sh1"
+            },
+            "score": 14.872,
+            "visual_balance": 2.8000000000000003,
+            "repro": {
+              "engine": "quickpair",
+              "runId": "38c2a537-56af-424d-80c4-47ea5b554714",
+              "seed": "42-1",
+              "fixtureId": "demo_casual_spring",
+              "inventoryPath": "C:\\Users\\felic\\myvogue-backend\\fixtures\\inventories\\demo_casual_spring.json",
+              "request": {
+                "stagione": "primavera",
+                "baseId": "b2",
+                "selection": "best",
+                "lang": "it"
+              }
+            }
+          },
+          {
+            "runId": "f6cb87dc-51e7-40a0-8e57-00c700598a6b",
+            "engine": "outfit",
+            "pairs": [
+              {
+                "slotA": "top",
+                "slotB": "shoes",
+                "color": "bianco"
+              }
+            ],
+            "itemIds": {
+              "pezzoUnico": null,
+              "top": "tb1",
+              "bottom": "b4",
+              "layer": "l1",
+              "shoes": "sh1"
+            },
+            "score": 10.906,
+            "visual_balance": 2.8000000000000003,
+            "repro": {
+              "engine": "outfit",
+              "runId": "f6cb87dc-51e7-40a0-8e57-00c700598a6b",
+              "seed": "42-4",
+              "fixtureId": "demo_casual_spring",
+              "inventoryPath": "C:\\Users\\felic\\myvogue-backend\\fixtures\\inventories\\demo_casual_spring.json",
+              "request": {
+                "stile": "casual",
+                "stagione": "primavera",
+                "lang": "it"
+              }
+            }
+          },
+          {
+            "runId": "66c5c333-0384-4088-9f09-f56437692be1",
+            "engine": "quickpair",
+            "pairs": [
+              {
+                "slotA": "top",
+                "slotB": "shoes",
+                "color": "bianco"
+              }
+            ],
+            "itemIds": {
+              "pezzoUnico": null,
+              "top": "tb1",
+              "bottom": "b2",
+              "layer": "l1",
+              "shoes": "sh1"
+            },
+            "score": 14.872,
+            "visual_balance": 2.8000000000000003,
+            "repro": {
+              "engine": "quickpair",
+              "runId": "66c5c333-0384-4088-9f09-f56437692be1",
+              "seed": "42-5",
+              "fixtureId": "demo_casual_spring",
+              "inventoryPath": "C:\\Users\\felic\\myvogue-backend\\fixtures\\inventories\\demo_casual_spring.json",
+              "request": {
+                "stagione": "primavera",
+                "baseId": "b2",
+                "selection": "best",
+                "lang": "it"
+              }
+            }
+          },
+          {
+            "runId": "dc7d62e4-beb8-4470-ba5f-8a8be1458ad8",
+            "engine": "outfit",
+            "pairs": [
+              {
+                "slotA": "top",
+                "slotB": "shoes",
+                "color": "bianco"
+              }
+            ],
+            "itemIds": {
+              "pezzoUnico": null,
+              "top": "tb1",
+              "bottom": "b3",
+              "layer": "l1",
+              "shoes": "sh1"
+            },
+            "score": 10.962,
+            "visual_balance": 2.8000000000000003,
+            "repro": {
+              "engine": "outfit",
+              "runId": "dc7d62e4-beb8-4470-ba5f-8a8be1458ad8",
+              "seed": "42-8",
+              "fixtureId": "demo_casual_spring",
+              "inventoryPath": "C:\\Users\\felic\\myvogue-backend\\fixtures\\inventories\\demo_casual_spring.json",
+              "request": {
+                "stile": "casual",
+                "stagione": "primavera",
+                "lang": "it"
+              }
+            }
+          },
+          {
+            "runId": "c431dacc-2093-409a-b8f1-b08c05c8ee2e",
+            "engine": "quickpair",
+            "pairs": [
+              {
+                "slotA": "top",
+                "slotB": "shoes",
+                "color": "bianco"
+              }
+            ],
+            "itemIds": {
+              "pezzoUnico": null,
+              "top": "tb1",
+              "bottom": "b2",
+              "layer": "l1",
+              "shoes": "sh1"
+            },
+            "score": 14.872,
+            "visual_balance": 2.8000000000000003,
+            "repro": {
+              "engine": "quickpair",
+              "runId": "c431dacc-2093-409a-b8f1-b08c05c8ee2e",
+              "seed": "42-9",
+              "fixtureId": "demo_casual_spring",
+              "inventoryPath": "C:\\Users\\felic\\myvogue-backend\\fixtures\\inventories\\demo_casual_spring.json",
+              "request": {
+                "stagione": "primavera",
+                "baseId": "b2",
+                "selection": "best",
+                "lang": "it"
+              }
+            }
+          },
+          {
+            "runId": "38248cd9-bc16-4560-bd10-45274e93e739",
+            "engine": "outfit",
+            "pairs": [
+              {
+                "slotA": "top",
+                "slotB": "shoes",
+                "color": "bianco"
+              }
+            ],
+            "itemIds": {
+              "pezzoUnico": null,
+              "top": "tb1",
+              "bottom": "b3",
+              "layer": "l1",
+              "shoes": "sh1"
+            },
+            "score": 10.962,
+            "visual_balance": 2.8000000000000003,
+            "repro": {
+              "engine": "outfit",
+              "runId": "38248cd9-bc16-4560-bd10-45274e93e739",
+              "seed": "42-12",
+              "fixtureId": "demo_casual_spring",
+              "inventoryPath": "C:\\Users\\felic\\myvogue-backend\\fixtures\\inventories\\demo_casual_spring.json",
+              "request": {
+                "stile": "casual",
+                "stagione": "primavera",
+                "lang": "it"
+              }
+            }
+          },
+          {
+            "runId": "6994e3d2-ce44-4760-b51a-4c3398734ad2",
+            "engine": "quickpair",
+            "pairs": [
+              {
+                "slotA": "top",
+                "slotB": "shoes",
+                "color": "bianco"
+              }
+            ],
+            "itemIds": {
+              "pezzoUnico": null,
+              "top": "tb1",
+              "bottom": "b2",
+              "layer": "l1",
+              "shoes": "sh1"
+            },
+            "score": 14.872,
+            "visual_balance": 2.8000000000000003,
+            "repro": {
+              "engine": "quickpair",
+              "runId": "6994e3d2-ce44-4760-b51a-4c3398734ad2",
+              "seed": "42-13",
+              "fixtureId": "demo_casual_spring",
+              "inventoryPath": "C:\\Users\\felic\\myvogue-backend\\fixtures\\inventories\\demo_casual_spring.json",
+              "request": {
+                "stagione": "primavera",
+                "baseId": "b2",
+                "selection": "best",
+                "lang": "it"
+              }
+            }
+          }
+        ]
+      },
+      "latestRepro": {
+        "engine": "outfit",
+        "runId": "803a8f98-56cb-4847-a66f-b161de0045a6",
+        "seed": "42-0",
+        "fixtureId": "demo_casual_spring",
+        "inventoryPath": "C:\\Users\\felic\\myvogue-backend\\fixtures\\inventories\\demo_casual_spring.json",
+        "request": {
+          "stile": "casual",
+          "stagione": "primavera",
+          "lang": "it"
+        }
+      },
+      "suggestedNext": "Re-run sample repro seeds; assert are_compatible on listed slot pairs is False while selected remains ok.",
+      "fingerprint": "rule.selected_has_identical_color_pairs|38c2a537-56af-424d-80c4-47ea5b554714,66c5c333-0384-4088-9f09-f56437692be1,803a8f98-56cb-4847-a66f-b161de0045a6,dc7d62e4-beb8-4470-ba5f-8a8be1458ad8,f6cb87dc-51e7-40a0-8e57-00c700598a6b"
+    },
+    "KB-d4395588c0c4": {
+      "id": "KB-d4395588c0c4",
+      "identityKey": "rule.candidates_have_identical_color_pairs",
+      "detectorId": "rule.candidates_have_identical_color_pairs",
+      "severity": "medium",
+      "category": "rule_contradiction",
+      "title": "Scored candidates include same-color pairs (hard filter would reject)",
+      "hypothesis": "Candidate pool contains C↔C pairs that are_compatible would reject — evidence of soft-path leakage into scoring.",
+      "status": "open",
+      "firstSeenAt": "2026-07-20T18:56:40.939869+00:00",
+      "lastSeenAt": "2026-07-20T19:10:28.941088+00:00",
+      "lastSeenBatchId": "qa_batch_001_20260720T191028_3617e4",
+      "occurrenceCount": 3,
+      "batches": [
+        {
+          "batchId": "smoke_20260720T185640_5f5a66",
+          "seenAt": "2026-07-20T18:56:40.939869+00:00",
+          "source": "lab_out\\smoke\\runs.ndjson",
+          "confidence": 0.85,
+          "severity": "medium",
+          "evidenceSummary": {
+            "runIdCount": 4,
+            "count": 25,
+            "scope": null,
+            "colors": null,
+            "engine": "outfit"
+          }
+        },
+        {
+          "batchId": "smoke_20260720T185641_5f5a66",
+          "seenAt": "2026-07-20T18:56:41.232090+00:00",
+          "source": "lab_out\\smoke\\runs.ndjson",
+          "confidence": 0.85,
+          "severity": "medium",
+          "evidenceSummary": {
+            "runIdCount": 4,
+            "count": 25,
+            "scope": null,
+            "colors": null,
+            "engine": "outfit"
+          }
+        },
+        {
+          "batchId": "qa_batch_001_20260720T191028_3617e4",
+          "seenAt": "2026-07-20T19:10:28.941088+00:00",
+          "source": "lab_out\\qa_batch_001\\runs.ndjson",
+          "confidence": 0.85,
+          "severity": "medium",
+          "evidenceSummary": {
+            "runIdCount": 20,
+            "count": 130,
+            "scope": null,
+            "colors": null,
+            "engine": "outfit"
+          }
+        }
+      ],
+      "latestEvidence": {
+        "runIds": [
+          "117a5729-c39a-42e8-aca1-2fa136460943",
+          "24a92ba9-0d2c-4fc6-86b4-53070811eaf7",
+          "38248cd9-bc16-4560-bd10-45274e93e739",
+          "38c2a537-56af-424d-80c4-47ea5b554714",
+          "5094627b-04e8-4936-bf73-d98272ccd564",
+          "66c5c333-0384-4088-9f09-f56437692be1",
+          "6994e3d2-ce44-4760-b51a-4c3398734ad2",
+          "6f69e575-7780-497f-a447-df4baacacfd7",
+          "803a8f98-56cb-4847-a66f-b161de0045a6",
+          "813fbe50-446e-41f0-82cc-e21ea89694b3",
+          "8601dc3b-4251-4119-8671-b941fd797e41",
+          "9365ad3b-7c76-472a-814e-ccc44e6c0eda",
+          "a950104d-6bce-4516-a777-229c98f86586",
+          "b0937901-8bed-43ef-8706-071e14f406ae",
+          "b9e0a85c-5273-48dd-bc74-be0e807508de",
+          "c431dacc-2093-409a-b8f1-b08c05c8ee2e",
+          "cd5c7d20-641f-4a7c-a125-22be6acb6976",
+          "d7995ced-89b2-428a-b82d-b11ec1e6aa3c",
+          "dc7d62e4-beb8-4470-ba5f-8a8be1458ad8",
+          "f6cb87dc-51e7-40a0-8e57-00c700598a6b"
+        ],
+        "count": 130,
+        "samples": [
+          {
+            "runId": "803a8f98-56cb-4847-a66f-b161de0045a6",
+            "engine": "outfit",
+            "rank": 1,
+            "score": 10.962,
+            "pairs": [
+              {
+                "slotA": "top",
+                "slotB": "shoes",
+                "color": "bianco"
+              }
+            ],
+            "itemIds": {
+              "pezzoUnico": null,
+              "top": "tb1",
+              "bottom": "b3",
+              "layer": "l1",
+              "shoes": "sh1"
+            }
+          },
+          {
+            "runId": "803a8f98-56cb-4847-a66f-b161de0045a6",
+            "engine": "outfit",
+            "rank": 2,
+            "score": 10.906,
+            "pairs": [
+              {
+                "slotA": "top",
+                "slotB": "shoes",
+                "color": "bianco"
+              }
+            ],
+            "itemIds": {
+              "pezzoUnico": null,
+              "top": "tb1",
+              "bottom": "b4",
+              "layer": "l1",
+              "shoes": "sh1"
+            }
+          },
+          {
+            "runId": "803a8f98-56cb-4847-a66f-b161de0045a6",
+            "engine": "outfit",
+            "rank": 3,
+            "score": 10.878,
+            "pairs": [
+              {
+                "slotA": "top",
+                "slotB": "shoes",
+                "color": "bianco"
+              }
+            ],
+            "itemIds": {
+              "pezzoUnico": null,
+              "top": "tb1",
+              "bottom": "b2",
+              "layer": "l1",
+              "shoes": "sh1"
+            }
+          },
+          {
+            "runId": "803a8f98-56cb-4847-a66f-b161de0045a6",
+            "engine": "outfit",
+            "rank": 4,
+            "score": 9.955,
+            "pairs": [
+              {
+                "slotA": "top",
+                "slotB": "shoes",
+                "color": "bianco"
+              },
+              {
+                "slotA": "bottom",
+                "slotB": "layer",
+                "color": "blu"
+              }
+            ],
+            "itemIds": {
+              "pezzoUnico": null,
+              "top": "tb1",
+              "bottom": "b1",
+              "layer": "l1",
+              "shoes": "sh1"
+            }
+          },
+          {
+            "runId": "803a8f98-56cb-4847-a66f-b161de0045a6",
+            "engine": "outfit",
+            "rank": 5,
+            "score": 9.471,
+            "pairs": [
+              {
+                "slotA": "bottom",
+                "slotB": "layer",
+                "color": "blu"
+              }
+            ],
+            "itemIds": {
+              "pezzoUnico": null,
+              "top": "tb4",
+              "bottom": "b1",
+              "layer": "l1",
+              "shoes": "sh1"
+            }
+          },
+          {
+            "runId": "803a8f98-56cb-4847-a66f-b161de0045a6",
+            "engine": "outfit",
+            "rank": 6,
+            "score": 9.193000000000001,
+            "pairs": [
+              {
+                "slotA": "bottom",
+                "slotB": "layer",
+                "color": "beige"
+              }
+            ],
+            "itemIds": {
+              "pezzoUnico": null,
+              "top": "tb2",
+              "bottom": "b2",
+              "layer": "l3",
+              "shoes": "sh1"
+            }
+          },
+          {
+            "runId": "803a8f98-56cb-4847-a66f-b161de0045a6",
+            "engine": "outfit",
+            "rank": 7,
+            "score": 9.142,
+            "pairs": [
+              {
+                "slotA": "top",
+                "slotB": "shoes",
+                "color": "navy"
+              }
+            ],
+            "itemIds": {
+              "pezzoUnico": null,
+              "top": "tb3",
+              "bottom": "b2",
+              "layer": "l1",
+              "shoes": "sh4"
+            }
+          },
+          {
+            "runId": "803a8f98-56cb-4847-a66f-b161de0045a6",
+            "engine": "outfit",
+            "rank": 16,
+            "score": 7.124,
+            "pairs": [
+              {
+                "slotA": "bottom",
+                "slotB": "layer",
+                "color": "blu"
+              }
+            ],
+            "itemIds": {
+              "pezzoUnico": null,
+              "top": "tb2",
+              "bottom": "b1",
+              "layer": "l1",
+              "shoes": "sh1"
+            }
+          }
+        ]
+      },
+      "latestRepro": {
+        "engine": "outfit",
+        "runId": "803a8f98-56cb-4847-a66f-b161de0045a6",
+        "seed": "42-0",
+        "fixtureId": "demo_casual_spring",
+        "inventoryPath": "C:\\Users\\felic\\myvogue-backend\\fixtures\\inventories\\demo_casual_spring.json",
+        "request": {
+          "stile": "casual",
+          "stagione": "primavera",
+          "lang": "it"
+        }
+      },
+      "suggestedNext": "Correlate with selected identical-color findings above.",
+      "fingerprint": "rule.candidates_have_identical_color_pairs|117a5729-c39a-42e8-aca1-2fa136460943,24a92ba9-0d2c-4fc6-86b4-53070811eaf7,38248cd9-bc16-4560-bd10-45274e93e739,38c2a537-56af-424d-80c4-47ea5b554714,5094627b-04e8-4936-bf73-d98272ccd564"
+    }
+  },
+  "batches": {
+    "smoke_20260720T185640_5f5a66": {
+      "batchId": "smoke_20260720T185640_5f5a66",
+      "source": "lab_out\\smoke\\runs.ndjson",
+      "diagnosedAt": "2026-07-20T18:56:40.939869+00:00",
+      "anomalyIds": [
+        "KB-57d46dbb0c06",
+        "KB-d4395588c0c4",
+        "KB-effe38e6a642"
+      ],
+      "newIds": [
+        "KB-57d46dbb0c06",
+        "KB-d4395588c0c4",
+        "KB-effe38e6a642"
+      ],
+      "knownIds": [],
+      "absentIds": [],
+      "severityChanges": []
+    },
+    "smoke_20260720T185641_5f5a66": {
+      "batchId": "smoke_20260720T185641_5f5a66",
+      "source": "lab_out\\smoke\\runs.ndjson",
+      "diagnosedAt": "2026-07-20T18:56:41.232090+00:00",
+      "anomalyIds": [
+        "KB-57d46dbb0c06",
+        "KB-d4395588c0c4",
+        "KB-effe38e6a642"
+      ],
+      "newIds": [],
+      "knownIds": [
+        "KB-57d46dbb0c06",
+        "KB-d4395588c0c4",
+        "KB-effe38e6a642"
+      ],
+      "absentIds": [],
+      "severityChanges": []
+    },
+    "qa_batch_001_20260720T191028_3617e4": {
+      "batchId": "qa_batch_001_20260720T191028_3617e4",
+      "source": "lab_out\\qa_batch_001\\runs.ndjson",
+      "diagnosedAt": "2026-07-20T19:10:28.941088+00:00",
+      "anomalyIds": [
+        "KB-57d46dbb0c06",
+        "KB-d4395588c0c4",
+        "KB-effe38e6a642"
+      ],
+      "newIds": [],
+      "knownIds": [
+        "KB-57d46dbb0c06",
+        "KB-d4395588c0c4",
+        "KB-effe38e6a642"
+      ],
+      "absentIds": [],
+      "severityChanges": []
+    },
+    "qa_post_enum_flag_off_20260720T210020_f942d9": {
+      "batchId": "qa_post_enum_flag_off_20260720T210020_f942d9",
+      "source": "lab_out\\qa_post_enum_flag_off\\runs.ndjson",
+      "diagnosedAt": "2026-07-20T21:00:20.704798+00:00",
+      "anomalyIds": [],
+      "newIds": [],
+      "knownIds": [],
+      "absentIds": [
+        "KB-57d46dbb0c06",
+        "KB-d4395588c0c4",
+        "KB-effe38e6a642"
+      ],
+      "severityChanges": []
+    },
+    "qa_post_enum_flag_on_20260720T210052_9cede4": {
+      "batchId": "qa_post_enum_flag_on_20260720T210052_9cede4",
+      "source": "lab_out\\qa_post_enum_flag_on\\runs.ndjson",
+      "diagnosedAt": "2026-07-20T21:00:52.415083+00:00",
+      "anomalyIds": [],
+      "newIds": [],
+      "knownIds": [],
+      "absentIds": [
+        "KB-57d46dbb0c06",
+        "KB-d4395588c0c4",
+        "KB-effe38e6a642"
+      ],
+      "severityChanges": []
+    }
+  }
+}
