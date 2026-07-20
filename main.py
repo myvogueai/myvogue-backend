@@ -22,6 +22,8 @@ from hashlib import sha256
 from pillow_heif import register_heif_opener
 register_heif_opener()
 
+from premium import is_effectively_premium as _is_effectively_premium_core
+
 try:
     import openai
 except Exception:
@@ -253,15 +255,25 @@ def get_user_lang(userId: str, default="it"):
     return default
 
 
-def get_effective_premium_from_firestore(userId: str) -> bool:
-    """Fonte unica per /outfit: non usare il flag premium inviato dal client."""
+def _fetch_user_doc_for_premium(uid: str) -> dict | None:
+    """Lettura users/{uid} per is_effectively_premium. None = missing/errore."""
     try:
-        udoc = db.collection("users").document(userId).get()
+        udoc = db.collection("users").document(uid).get()
         if not udoc.exists:
-            return False
-        return bool((udoc.to_dict() or {}).get("isPremium", False))
+            return None
+        return udoc.to_dict() or {}
     except Exception:
-        return False
+        return None
+
+
+def is_effectively_premium(userId: str) -> bool:
+    """
+    Unica funzione autorizzata a decidere se un utente è Premium (read-path).
+    Non usare il flag premium inviato dal client; non leggere isPremium/premiumUntil altrove.
+    """
+    return _is_effectively_premium_core(
+        userId, fetch_user_doc=_fetch_user_doc_for_premium
+    )
 
 
 # ====================
@@ -3654,7 +3666,7 @@ async def genera_outfit(
         lang_name = LANG_NAME.get(lang, "italiano")
 
         client_premium_flag = bool(premium)
-        db_premium = get_effective_premium_from_firestore(userId)
+        db_premium = is_effectively_premium(userId)
         effective_premium = db_premium
         print(
             "OUTFIT PREMIUM CHECK "
@@ -4839,11 +4851,7 @@ async def quickpair(
         lang_name = LANG_NAME.get(lang, "italiano")
 
         # 1) Premium detection + quota FREE (max 2/giorno)
-        udoc = db.collection("users").document(userId).get()
-        is_premium = False
-        if udoc.exists:
-            udata = udoc.to_dict() or {}
-            is_premium = bool(udata.get("isPremium", False))
+        is_premium = is_effectively_premium(userId)
 
         if variants == 3 and not is_premium:
             raise HTTPException(
@@ -5934,7 +5942,7 @@ class OutfitScanBody(BaseModel):
 async def outfit_scan(request: Request, body: OutfitScanBody):
     uid = require_uid_match(request, body.userId)
 
-    if not get_effective_premium_from_firestore(uid):
+    if not is_effectively_premium(uid):
         raise HTTPException(
             status_code=403,
             detail={
