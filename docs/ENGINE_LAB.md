@@ -98,9 +98,36 @@ Output:
 
 Non modifica il motore MyVogue: chiama solo `run_outfit_core` / `run_quickpair_core`.
 
+## Daily Outfit ritual simulator
+
+Simula il rituale giornaliero V1 (sera → gen → mattina → feedback) con personas
+dedicate: puntuali, distratti, notifiche off, wardrobe incompleto, plan changer,
+passive default, skipper, never-opens.
+
+La FSM condivisa vive in `engine_lab/daily_outfit/machine.py` (stessa usata dall’API
+quando `DAILY_OUTFIT_V1=true`).
+
+```bash
+python -m engine_lab.daily_outfit --users 24 --days 21 --seed 42 --out lab_out/daily_outfit
+# oppure
+python -m engine_lab daily_outfit --users 24 --days 21 --out lab_out/daily_outfit
+```
+
+Output:
+
+| File | Contenuto |
+|------|-----------|
+| `cohort.json` | Personas rituali |
+| `events.ndjson` | Transizioni FSM + day summaries |
+| `runs.ndjson` | RunRecord generazione outfit |
+| `aggregate_report.md` | KPI + findings (technical / UX / retention) |
+| `users/<id>/report.md` | Rollup per utente |
+
+**Non ottimizzare il motore** finché questo report non mostra evidenze sufficienti.
+
 ## Layout
 
-- `engine_lab/` — schema, context, adapters, exporters, inventory, engines, simulator, **usersim**, analyzer, qa
+- `engine_lab/` — schema, context, adapters, exporters, inventory, engines, simulator, **usersim**, **daily_outfit**, analyzer, qa
 - `fixtures/inventories/` — armadi riproducibili
 - `lab_out/` — output (gitignored)
 

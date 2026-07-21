@@ -266,6 +266,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("simulator", help="Simulator only (see: python -m engine_lab.simulator)")
     sub.add_parser("analyzer", help="Analyzer only (see: python -m engine_lab.analyzer)")
     sub.add_parser("usersim", help="Virtual-user simulator (see: python -m engine_lab.usersim)")
+    sub.add_parser(
+        "daily_outfit",
+        help="Daily Outfit ritual simulator (see: python -m engine_lab.daily_outfit)",
+    )
 
     sw = sub.add_parser(
         "synthetic",
@@ -296,13 +300,25 @@ def main(argv: list[str] | None = None) -> int:
     # Default subcommand: qa
     if not argv or argv[0].startswith("-"):
         argv = ["qa", *argv]
-    elif argv[0] not in ("qa", "simulator", "analyzer", "usersim", "synthetic"):
+    elif argv[0] not in (
+        "qa",
+        "simulator",
+        "analyzer",
+        "usersim",
+        "synthetic",
+        "daily_outfit",
+    ):
         argv = ["qa", *argv]
 
     if argv and argv[0] == "usersim":
         from engine_lab.usersim.cli import main as usersim_main
 
         return usersim_main(argv[1:])
+
+    if argv and argv[0] == "daily_outfit":
+        from engine_lab.daily_outfit.cli import main as daily_outfit_main
+
+        return daily_outfit_main(argv[1:])
 
     if argv and argv[0] == "synthetic":
         from engine_lab.synthetic_wardrobes.cli import main as sw_main
@@ -363,6 +379,11 @@ def main(argv: list[str] | None = None) -> int:
         from engine_lab.usersim.cli import main as usersim_main
 
         return usersim_main([])
+
+    if args.command == "daily_outfit":
+        from engine_lab.daily_outfit.cli import main as daily_outfit_main
+
+        return daily_outfit_main([])
 
     formats = [x.strip() for x in str(args.formats).split(",") if x.strip()]
     try:

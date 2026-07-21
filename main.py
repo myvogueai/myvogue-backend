@@ -6,42 +6,83 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeou
 from io import BytesIO
 from datetime import datetime, timedelta, timezone
 
+# ------------------------------
+# STARTUP DIAG (measure only — no optimization)
+# ------------------------------
+_STARTUP_T0 = time.perf_counter()
+_STARTUP_PHASES: list[dict] = []
+
+
+def _startup_mark(label: str) -> None:
+    """Log elapsed ms since process entry for cold-start diagnosis."""
+    elapsed_ms = (time.perf_counter() - _STARTUP_T0) * 1000.0
+    prev = _STARTUP_PHASES[-1]["elapsedMs"] if _STARTUP_PHASES else 0.0
+    phase = {
+        "label": label,
+        "elapsedMs": round(elapsed_ms, 1),
+        "deltaMs": round(elapsed_ms - prev, 1),
+    }
+    _STARTUP_PHASES.append(phase)
+    print(
+        f"[STARTUP] +{phase['elapsedMs']:8.1f}ms  (+{phase['deltaMs']:7.1f}ms)  {label}",
+        flush=True,
+    )
+
+
+_startup_mark("process: python entry")
+
 from fastapi import FastAPI, File, UploadFile, Form, Query, HTTPException, Body, Request
+_startup_mark("import: fastapi")
 from pydantic import BaseModel, Field
+_startup_mark("import: pydantic")
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+_startup_mark("import: fastapi.middleware/responses")
 
 from PIL import Image, ImageOps
+_startup_mark("import: PIL")
 # from rembg import remove
 
 import firebase_admin
+_startup_mark("import: firebase_admin")
 from firebase_admin import credentials, firestore, storage
+_startup_mark("import: firebase_admin.credentials/firestore/storage")
 from firebase_admin import auth as firebase_auth
+_startup_mark("import: firebase_admin.auth")
 from zoneinfo import ZoneInfo
 from hashlib import sha256
 from pillow_heif import register_heif_opener
+_startup_mark("import: pillow_heif")
 register_heif_opener()
+_startup_mark("init: pillow_heif.register_heif_opener")
 
 from premium import is_effectively_premium as _is_effectively_premium_core
+_startup_mark("import: premium")
 
 try:
     import openai
+    _startup_mark("import: openai")
 except Exception:
     openai = None
+    _startup_mark("import: openai (unavailable)")
 
 try:
     from google.cloud import vision
+    _startup_mark("import: google.cloud.vision")
 except Exception:
     vision = None
+    _startup_mark("import: google.cloud.vision (unavailable)")
 
 try:
     from google.oauth2 import service_account as gplay_service_account
     from googleapiclient.discovery import build as gplay_build
     from googleapiclient.errors import HttpError as GPlayHttpError
+    _startup_mark("import: googleapiclient (Play IAP)")
 except Exception:
     gplay_service_account = None
     gplay_build = None
     GPlayHttpError = None
+    _startup_mark("import: googleapiclient (unavailable)")
 
 # ====================
 # Funzioni helper
@@ -149,13 +190,18 @@ _LAB_OFFLINE = os.getenv("ENGINE_LAB_OFFLINE", "").strip().lower() in ("1", "tru
 if not firebase_admin._apps:
     if _CRED_OK:
         cred = credentials.Certificate(GOOGLE_CREDENTIALS)
+        _startup_mark("init: firebase credentials.Certificate loaded")
         firebase_admin.initialize_app(cred, {"storageBucket": FIREBASE_BUCKET})
+        _startup_mark("init: firebase_admin.initialize_app (with creds)")
     else:
         firebase_admin.initialize_app(options={"projectId": "myvogue-engine-lab-offline"})
+        _startup_mark("init: firebase_admin.initialize_app (offline/lab)")
 
 if _CRED_OK:
     db = firestore.client()
+    _startup_mark("init: firestore.client()")
     bucket = storage.bucket(FIREBASE_BUCKET)
+    _startup_mark("init: storage.bucket()")
 else:
     class _OfflineFirestore:
         def collection(self, *args, **kwargs):
@@ -168,6 +214,7 @@ else:
     bucket = None
     if _LAB_OFFLINE:
         print("[firebase] offline/lab mode — scoring available, Firestore disabled")
+    _startup_mark("init: firestore offline stub")
 
 # ------------------------------
 # 7) INIT Google Vision (SafeSearch)
@@ -176,8 +223,12 @@ vision_client = None
 if vision is not None:
     try:
         vision_client = vision.ImageAnnotatorClient()
+        _startup_mark("init: vision.ImageAnnotatorClient()")
     except Exception:
         vision_client = None
+        _startup_mark("init: vision.ImageAnnotatorClient() failed")
+else:
+    _startup_mark("init: vision skipped (module unavailable)")
 
 # ------------------------------
 # 8) UTILS — Funzioni AI + SafeSearch
@@ -197,10 +248,23 @@ OUTFIT_ENUM_SELECTION = os.getenv("OUTFIT_ENUM_SELECTION", "false").strip().lowe
     "yes",
 )
 
+# Daily Outfit ritual V1 (evening intent + morning surface + feedback). Default OFF.
+# Enable: DAILY_OUTFIT_V1=1 (or true/yes). Rollback: unset / false.
+DAILY_OUTFIT_V1 = os.getenv("DAILY_OUTFIT_V1", "false").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
+
 
 def outfit_enum_selection_enabled() -> bool:
     """Single switch for uniform shoe enum + weighted candidate selection."""
     return bool(OUTFIT_ENUM_SELECTION)
+
+
+def daily_outfit_v1_enabled() -> bool:
+    """Feature flag for Daily Outfit ritual V1 API + client gating."""
+    return bool(DAILY_OUTFIT_V1)
 
 
 def check_and_increment_quota_or_raise(userId: str, feature: str, limit_free: int | None = None):
@@ -3126,13 +3190,16 @@ def _sandbox_gpt_judge(topK5: list[dict]) -> None:
 # ------------------------------
 # 11) FASTAPI setup
 # ------------------------------
+_startup_mark("phase: before FastAPI()")
 app = FastAPI()
+_startup_mark("init: FastAPI()")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
+_startup_mark("init: CORSMiddleware")
 
 @app.middleware("http")
 async def log_all_requests(request: Request, call_next):
@@ -3147,7 +3214,20 @@ async def log_all_requests(request: Request, call_next):
 
 @app.get("/")
 async def root():
-    return {"status": "ok", "community_public_only": COMMUNITY_PUBLIC_ONLY}
+    # Diagnostic payload: boot timing visible without Render log access.
+    total_ms = (
+        _STARTUP_PHASES[-1]["elapsedMs"] if _STARTUP_PHASES else None
+    )
+    top = sorted(_STARTUP_PHASES, key=lambda p: p["deltaMs"], reverse=True)[:8]
+    return {
+        "status": "ok",
+        "community_public_only": COMMUNITY_PUBLIC_ONLY,
+        "startup": {
+            "bootMs": total_ms,
+            "topPhases": top,
+            "phases": _STARTUP_PHASES,
+        },
+    }
 
 
 class IapVerifyBody(BaseModel):
@@ -3630,6 +3710,148 @@ async def outfit_feedback(request: Request, body: OutfitFeedbackIn):
         upd["regeneratedAt"] = firestore.SERVER_TIMESTAMP
     ref.update(upd)
     return JSONResponse(content={"ok": True})
+
+
+# ------------------------------
+# Daily Outfit V1 (feature-flagged ritual)
+# ------------------------------
+
+class DailyOutfitTransitionIn(BaseModel):
+    userId: str = Field(..., min_length=1)
+    event: str = Field(..., min_length=1)
+    occasion: str | None = None
+    suggestionId: str | None = None
+    notifEnabled: bool | None = None
+    errorMessage: str | None = None
+    date: str | None = None  # optional YYYY-MM-DD override (tests); default Europe/Rome today
+
+
+class DailyOutfitFeedbackIn(BaseModel):
+    userId: str = Field(..., min_length=1)
+    action: str = Field(..., min_length=1)  # worn | skipped | saved
+    suggestionId: str | None = None
+    date: str | None = None
+
+
+def _require_daily_outfit_v1() -> None:
+    if not daily_outfit_v1_enabled():
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "code": "FEATURE_DISABLED",
+                "message": "Daily Outfit V1 is disabled.",
+                "feature": "dailyOutfitV1",
+            },
+        )
+
+
+def _load_ritual(user_id: str, date_iso: str):
+    import daily_outfit_v1 as dov1
+
+    ref = db.collection("dailyOutfitRitual").document(dov1.ritual_doc_id(user_id, date_iso))
+    snap = ref.get()
+    data = snap.to_dict() if snap.exists else None
+    ritual = dov1.ritual_from_firestore(data, user_id=user_id, date_iso=date_iso)
+    return ref, ritual
+
+
+def _save_ritual(ref, ritual) -> None:
+    import daily_outfit_v1 as dov1
+
+    payload = dov1.ritual_to_firestore(ritual)
+    payload["updatedAt"] = firestore.SERVER_TIMESTAMP
+    snap = ref.get()
+    if not snap.exists:
+        payload["createdAt"] = firestore.SERVER_TIMESTAMP
+    ref.set(payload, merge=True)
+
+
+@app.get("/daily-outfit/v1/enabled")
+async def daily_outfit_v1_flag():
+    """Public flag probe for clients (no auth)."""
+    return JSONResponse(
+        content={
+            "enabled": daily_outfit_v1_enabled(),
+            "feature": "dailyOutfitV1",
+            "version": 1,
+        }
+    )
+
+
+@app.get("/daily-outfit/v1/status")
+async def daily_outfit_v1_status(
+    request: Request,
+    userId: str = Query(...),
+    date: str | None = Query(None),
+):
+    _require_daily_outfit_v1()
+    require_uid_match(request, userId)
+    import daily_outfit_v1 as dov1
+
+    date_iso = (date or today_iso_rome()).strip()
+    _ref, ritual = _load_ritual(userId, date_iso)
+    return JSONResponse(
+        content={
+            "enabled": True,
+            "date": date_iso,
+            "ritual": dov1.ritual_to_firestore(ritual),
+            "effectiveOccasion": dov1.fsm.effective_occasion(ritual),
+        }
+    )
+
+
+@app.post("/daily-outfit/v1/transition")
+async def daily_outfit_v1_transition(request: Request, body: DailyOutfitTransitionIn):
+    """
+    Apply one ritual event (evening intent, gen markers, morning open, day_end, …).
+    Generation itself still uses GET /outfit; client should emit gen_ok/gen_fail/gen_blocked.
+    """
+    _require_daily_outfit_v1()
+    require_uid_match(request, body.userId)
+    import daily_outfit_v1 as dov1
+
+    date_iso = (body.date or today_iso_rome()).strip()
+    ref, ritual = _load_ritual(body.userId, date_iso)
+    result = dov1.apply_and_serialize(
+        ritual,
+        body.event,
+        occasion=body.occasion,
+        suggestion_id=body.suggestionId,
+        notif_enabled=body.notifEnabled,
+        error_message=body.errorMessage,
+    )
+    _save_ritual(ref, ritual)
+    return JSONResponse(content=result)
+
+
+@app.post("/daily-outfit/v1/feedback")
+async def daily_outfit_v1_feedback(request: Request, body: DailyOutfitFeedbackIn):
+    """Shortcut for worn / skipped / saved feedback events."""
+    _require_daily_outfit_v1()
+    require_uid_match(request, body.userId)
+    import daily_outfit_v1 as dov1
+
+    action = (body.action or "").strip().lower()
+    event_map = {
+        "worn": dov1.fsm.FEEDBACK_WORN,
+        "skipped": dov1.fsm.FEEDBACK_SKIPPED,
+        "skip": dov1.fsm.FEEDBACK_SKIPPED,
+        "saved": dov1.fsm.FEEDBACK_SAVED,
+        "save": dov1.fsm.FEEDBACK_SAVED,
+    }
+    event = event_map.get(action)
+    if not event:
+        raise HTTPException(status_code=400, detail="Invalid action. Use worn|skipped|saved.")
+
+    date_iso = (body.date or today_iso_rome()).strip()
+    ref, ritual = _load_ritual(body.userId, date_iso)
+    result = dov1.apply_and_serialize(
+        ritual,
+        event,
+        suggestion_id=body.suggestionId,
+    )
+    _save_ritual(ref, ritual)
+    return JSONResponse(content=result)
 
 
 # ------------------------------
@@ -6142,4 +6364,5 @@ async def get_storie_viste(userId: str = Query(...)):
 @app.get("/utenti_con_storie")
 async def utenti_con_storie(viewerId: str = Query(...)):
     _community_off()
-   
+
+_startup_mark("ready: module load complete — /health servable")
