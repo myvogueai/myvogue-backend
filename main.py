@@ -235,8 +235,51 @@ else:
 # ------------------------------
 
 # Legacy/env-only: usato solo se qualcosa chiamasse check_and_increment_quota_or_raise(feature="outfit").
-# Il flusso GET /outfit FREE reale usa reserve_free_daily_or_raise (1 look/giorno, chiave freeDaily), non questo numero.
+# Il flusso GET /outfit FREE reale usa reserve_free_daily_or_raise, non questo numero.
 FREE_OUTFIT_LIMIT = int(os.getenv("FREE_OUTFIT_LIMIT", "8"))
+# Tetto complessivo free: max outfit generati/giorno, qualunque stile/stagione.
+# Le cache hit non consumano quota. Cambiare stagione consuma uno slot.
+# Default 4: caso peggiore outfit del giorno senza stile assegnato a
+# "sportivo" (1 slot) + 3 sezioni Lookbook. Env-tunable dopo dati d'uso.
+FREE_DAILY_OUTFIT_CAP = max(1, int(os.getenv("FREE_DAILY_OUTFIT_CAP", "4")))
+# Duplicati paralleli stesso stile/stagione: attesa limitata (~10s default)
+# della cache scritta dalla prima richiesta, invece di errore/paywall subito.
+# La generazione è scoring deterministico locale (il cold start avviene prima
+# della prenotazione), ma wardrobe grandi/istanze lente possono superare ~3s.
+# TODO(dati d'uso): ridimensionare l'attesa a ~2x il p95 misurato del tempo
+# di generazione; un polling più lungo tiene aperta la richiesta e occupa
+# un worker, quindi non va allungato alla cieca.
+# Le chiamate Firestore sincrone nel ciclo girano via asyncio.to_thread
+# (non bloccano l'event loop) e sono distanziate: cache ogni ~0,75s,
+# nuova prenotazione solo ogni 4 iterazioni (~3s, per accorgersi di un
+# rollback che libera lo slot; lo stale conta a 60s). Default: 13 x 0,75s
+# ~= 10s di attesa, ~13 letture cache + ~4 tentativi di prenotazione per
+# richiesta in attesa, invece di ~100 operazioni con retry ogni 0,2s.
+FREE_DAILY_CACHE_RETRY_ATTEMPTS = max(
+    0, int(os.getenv("FREE_DAILY_CACHE_RETRY_ATTEMPTS", "13"))
+)
+FREE_DAILY_CACHE_RETRY_DELAY_SEC = max(
+    0.0, float(os.getenv("FREE_DAILY_CACHE_RETRY_DELAY_SEC", "0.75"))
+)
+FREE_DAILY_RESERVE_RETRY_EVERY = max(
+    1, int(os.getenv("FREE_DAILY_RESERVE_RETRY_EVERY", "4"))
+)
+# Slot riservato senza cache (processo morto dopo la prenotazione, senza
+# rollback): dopo questa soglia la prenotazione è considerata stale e lo
+# slot stile/stagione può essere ri-prenotato senza doppio conteggio.
+# Default 60s: il motore free è deterministico e senza modelli a pagamento,
+# quindi una generazione >60s è improbabile (e il client avrebbe già avuto
+# timeout). Limite noto: se la prima richiesta è viva ma lenta oltre 60s,
+# il reclaim può avviare una seconda generazione; effetto massimo una
+# doppia scrittura della cache, senza aumento della quota totale. Un lease
+# rinnovabile è stato scartato come complessità eccessiva per questo rischio.
+FREE_DAILY_RESERVATION_STALE_SEC = max(
+    0.0, float(os.getenv("FREE_DAILY_RESERVATION_STALE_SEC", "60"))
+)
+# Duplicato in-flight dopo l'attesa cache: 409 BUSY (mai 429 QUOTA/paywall).
+FREE_DAILY_BUSY_RETRY_AFTER_SEC = max(
+    1, int(os.getenv("FREE_DAILY_BUSY_RETRY_AFTER_SEC", "2"))
+)
 QUICKPAIR_FREE_DAILY_LIMIT = int(os.getenv("QUICKPAIR_FREE_DAILY_LIMIT", "2"))  # free: max 2 QuickPair/giorno (feature "quickpair")
 OUTFIT_SCAN_PREMIUM_DAILY_LIMIT = int(os.getenv("OUTFIT_SCAN_DAILY_LIMIT", "5"))
 
@@ -552,113 +595,413 @@ def has_enough_inventory(userId: str, stagione_l: str, stile_l: str) -> dict:
 
     return {"ok": ok, "missing": missing, "counts": counts}
 
-def choose_free_style_with_fallback(userId: str, stagione_l: str) -> dict:
+def choose_free_style_with_fallback(
+    userId: str,
+    stagione_l: str,
+    requested_style: str | None = None,
+) -> dict:
     """
-    Determina lo stile del giorno e applica fallback automatico.
-    Ritorna:
-      {
-        "date": YYYY-MM-DD (Europe/Rome),
-        "assigned": stile del giorno (primo in ordine),
-        "used": stile effettivo usato (può coincidere o essere fallback),
-        "fallback": bool,
-        "missingByStyle": {stile: [categorie mancanti]}  # presente solo se nessuno stile è sufficiente
-      }
+    Determina lo stile free effettivo.
+
+    - Se il client richiede esplicitamente uno stile (es. Lookbook), quello
+      stile viene onorato esattamente: nessun fallback su un altro stile.
+    - Senza richiesta, conserva il comportamento storico: stile assegnato
+      del giorno con fallback deterministico sugli altri stili.
     """
     date_iso = today_iso_rome()
-    order = daily_style_order(userId, date_iso)
+    requested = normalize_stile(requested_style) or None
+    if requested:
+        chk = has_enough_inventory(userId, stagione_l, requested)
+        if chk["ok"]:
+            return {
+                "date": date_iso,
+                "assigned": requested,
+                "requested": requested,
+                "used": requested,
+                "fallback": False,
+            }
+        return {
+            "date": date_iso,
+            "assigned": requested,
+            "requested": requested,
+            "used": None,
+            "fallback": False,
+            "missingByStyle": {requested: chk["missing"]},
+        }
 
+    order = daily_style_order(userId, date_iso)
     first = order[0]
     # Prova assegnato + fallback in ordine deterministico
     missing_map = {}
-    for s in order:
-        chk = has_enough_inventory(userId, stagione_l, s)
+    for style in order:
+        chk = has_enough_inventory(userId, stagione_l, style)
         if chk["ok"]:
             return {
                 "date": date_iso,
                 "assigned": first,
-                "used": s,
-                "fallback": (s != first),
+                "requested": None,
+                "used": style,
+                "fallback": (style != first),
             }
-        else:
-            missing_map[s] = chk["missing"]
+        missing_map[style] = chk["missing"]
 
     # Nessuno stile sufficiente → restituisci mancanti
     return {
         "date": date_iso,
         "assigned": first,
+        "requested": None,
         "used": None,
         "fallback": False,
-        "missingByStyle": missing_map
+        "missingByStyle": missing_map,
     }
 
 # ====================
 # UTILS — Free daily: cache + quota
 # ====================
 
-def daily_doc_id(userId: str) -> str:
-    """ID documento per l'outfit gratuito del giorno (Europe/Rome)."""
-    return f"{userId}_{today_iso_rome()}"
+def legacy_daily_doc_id(userId: str, date_iso: str | None = None) -> str:
+    """ID storico della cache free: un solo documento per utente/giorno."""
+    return f"{userId}_{date_iso or today_iso_rome()}"
 
-def read_cached_daily_outfit(userId: str):
-    """Se esiste l'outfit del giorno per l'utente, lo ritorna; altrimenti None."""
-    doc = db.collection("dailyOutfit").document(daily_doc_id(userId)).get()
+
+def free_daily_cache_doc_id(
+    userId: str,
+    stile_l: str,
+    stagione_l: str,
+    date_iso: str | None = None,
+) -> str:
+    """ID cache free separato per utente/data/stile/stagione."""
+    return (
+        f"{userId}_{date_iso or today_iso_rome()}_"
+        f"{normalize_stile(stile_l)}_{normalize_stagione(stagione_l)}"
+    )
+
+
+def daily_doc_id(
+    userId: str,
+    stile_l: str | None = None,
+    stagione_l: str | None = None,
+    date_iso: str | None = None,
+) -> str:
+    """ID cache giornaliera; senza stile/stagione resta l'ID legacy."""
+    if stile_l and stagione_l:
+        return free_daily_cache_doc_id(userId, stile_l, stagione_l, date_iso)
+    return legacy_daily_doc_id(userId, date_iso)
+
+
+def _legacy_daily_cache_matches(
+    meta: dict | None,
+    *,
+    requested_style: str | None,
+    effective_style: str,
+    stagione_l: str,
+) -> bool:
+    """
+    La cache legacy (un outfit/giorno) può essere riusata solo se stagione
+    coincide e, quando uno stile è stato richiesto, anche usedStyle coincide
+    con lo stile effettivo/richiesto. Senza richiesta esplicita si conserva
+    il comportamento storico per la stessa stagione.
+    """
+    meta = meta or {}
+    cached_season = normalize_stagione(
+        meta.get("stagioneAtGeneration") or meta.get("stagione") or meta.get("season")
+    )
+    if cached_season != normalize_stagione(stagione_l):
+        return False
+    if not requested_style:
+        return True
+    return normalize_stile(meta.get("usedStyle")) == normalize_stile(effective_style)
+
+
+def read_cached_daily_outfit(
+    userId: str,
+    stile_l: str,
+    stagione_l: str,
+    requested_style: str | None = None,
+):
+    """
+    Legge prima la cache per stile/stagione; in assenza, riusa la cache
+    legacy solo se compatibile (mai per uno stile richiesto diverso).
+    """
+    doc = (
+        db.collection("dailyOutfit")
+        .document(free_daily_cache_doc_id(userId, stile_l, stagione_l))
+        .get()
+    )
     if doc.exists:
         data = doc.to_dict() or {}
-        return data.get("payload"), data.get("meta", {})
+        payload = data.get("payload")
+        return (dict(payload) if isinstance(payload, dict) else payload), data.get("meta", {})
+
+    legacy_doc = db.collection("dailyOutfit").document(legacy_daily_doc_id(userId)).get()
+    if legacy_doc.exists:
+        data = legacy_doc.to_dict() or {}
+        meta = data.get("meta", {}) or {}
+        if _legacy_daily_cache_matches(
+            meta,
+            requested_style=requested_style,
+            effective_style=stile_l,
+            stagione_l=stagione_l,
+        ):
+            payload = data.get("payload")
+            return (dict(payload) if isinstance(payload, dict) else payload), meta
     return None, None
 
-def write_cached_daily_outfit(userId: str, payload: dict, meta: dict):
-    """Salva l'outfit del giorno (payload + meta)."""
-    db.collection("dailyOutfit").document(daily_doc_id(userId)).set({
+
+def write_cached_daily_outfit(
+    userId: str,
+    payload: dict,
+    meta: dict,
+    stile_l: str,
+    stagione_l: str,
+):
+    """Salva l'outfit free nella cache specifica per stile/stagione."""
+    db.collection("dailyOutfit").document(
+        free_daily_cache_doc_id(userId, stile_l, stagione_l)
+    ).set({
         "payload": payload,
         "meta": meta,
         "savedAt": firestore.SERVER_TIMESTAMP,
     }, merge=False)
 
-def reserve_free_daily_or_raise(userId: str):
+
+def _free_cached_payload(
+    cached: dict,
+    meta: dict | None,
+    *,
+    assigned: str | None,
+    requested_style: str | None,
+    used: str,
+    fallback: bool,
+    stagione_l: str,
+) -> dict:
+    """Payload cache free con freeDaily.requested/used espliciti per il client."""
+    meta = meta or {}
+    payload = dict(cached)
+    payload["freeDaily"] = {
+        "date": meta.get("date"),
+        "assigned": meta.get("assignedStyle") or assigned or used,
+        "requested": requested_style,
+        "used": meta.get("usedStyle") or used,
+        "fallback": meta.get("fallback", fallback),
+        "season": meta.get("stagioneAtGeneration") or stagione_l,
+    }
+    payload["premium"] = False
+    return payload
+
+
+async def _reserve_free_daily_or_wait_cache(
+    userId: str,
+    stile_l: str,
+    stagione_l: str,
+    *,
+    requested_style: str | None = None,
+):
     """
-    Prenota lo slot gratuito del giorno (Europe/Rome).
-    Se già usato → 429 QUOTA.
+    Prenota lo slot free, gestendo i duplicati paralleli stesso
+    stile/stagione.
+
+    Ritorna (payload, meta) se la cache della prima richiesta appare
+    durante l'attesa limitata; (None, None) se lo slot è stato riservato
+    da questa richiesta (anche dopo un rollback della prima, che libera
+    lo slot senza scrivere cache) e si può generare. Il tetto aggregato
+    (reason=daily_cap) non viene mai ritentato: 429 QUOTA immediato. Se la
+    cache non appare e lo slot resta riservato da un'altra richiesta
+    in-flight, 409 BUSY (code=BUSY, Retry-After) dopo l'attesa: non deve
+    far scattare il paywall, che è riservato al tetto giornaliero.
+    """
+    # Le chiamate Firestore sono sincrone: via asyncio.to_thread non
+    # bloccano l'event loop per la loro durata (50-150ms l'una), così una
+    # richiesta in attesa non ferma quelle degli altri utenti.
+    try:
+        await asyncio.to_thread(
+            reserve_free_daily_or_raise, userId, stile_l, stagione_l
+        )
+        return None, None
+    except HTTPException as quota_exc:
+        detail = quota_exc.detail if isinstance(quota_exc.detail, dict) else {}
+        if quota_exc.status_code != 409 or detail.get("reason") != "style_season_reserved":
+            raise
+        last_exc = quota_exc
+
+    for attempt in range(1, FREE_DAILY_CACHE_RETRY_ATTEMPTS + 1):
+        if FREE_DAILY_CACHE_RETRY_DELAY_SEC > 0:
+            await asyncio.sleep(FREE_DAILY_CACHE_RETRY_DELAY_SEC)
+        cached, meta = await asyncio.to_thread(
+            read_cached_daily_outfit,
+            userId,
+            stile_l,
+            stagione_l,
+            requested_style=requested_style,
+        )
+        if cached:
+            return cached, meta
+        # Nuova prenotazione solo ogni FREE_DAILY_RESERVE_RETRY_EVERY
+        # iterazioni (~3s con i default) e all'ultimo tentativo: serve ad
+        # accorgersi di un rollback che libera lo slot (o di uno stale da
+        # reclamare), non a ogni giro di polling.
+        if (
+            attempt % FREE_DAILY_RESERVE_RETRY_EVERY != 0
+            and attempt != FREE_DAILY_CACHE_RETRY_ATTEMPTS
+        ):
+            continue
+        try:
+            # La prima richiesta potrebbe aver fallito e fatto rollback:
+            # in quel caso lo slot è libero e generiamo noi.
+            await asyncio.to_thread(
+                reserve_free_daily_or_raise, userId, stile_l, stagione_l
+            )
+            return None, None
+        except HTTPException as quota_exc:
+            detail = quota_exc.detail if isinstance(quota_exc.detail, dict) else {}
+            if quota_exc.status_code != 409 or detail.get("reason") != "style_season_reserved":
+                raise
+            last_exc = quota_exc
+    raise last_exc
+
+
+def _free_daily_quota_key(stile_l: str, stagione_l: str) -> str:
+    return f"{normalize_stile(stile_l)}|{normalize_stagione(stagione_l)}"
+
+
+def _free_daily_total_used(day_bucket: dict) -> int:
+    """Outfit free generati oggi, robusto a dati legacy/incoerenti."""
+    by_style_season = day_bucket.get("freeDailyByStyleSeason") or {}
+    detailed = sum(max(0, int(v or 0)) for v in by_style_season.values())
+    aggregate = max(0, int(day_bucket.get("freeDaily", 0) or 0))
+    return max(detailed, aggregate)
+
+
+def reserve_free_daily_or_raise(userId: str, stile_l: str, stagione_l: str):
+    """
+    Prenota atomicamente uno slot free del giorno.
+
+    Regole: max 1 generazione per stile/stagione e max
+    FREE_DAILY_OUTFIT_CAP generazioni complessive al giorno, qualunque
+    stile/stagione venga richiesta. Le cache hit non arrivano qui.
     """
     day = today_iso_rome()
+    quota_key = _free_daily_quota_key(stile_l, stagione_l)
     ref = db.collection("quota").document(userId)
 
     @firestore.transactional
     def _reserve_txn(transaction, doc_ref, day_key: str):
         snap = doc_ref.get(transaction=transaction)
         data = dict(snap.to_dict()) if snap.exists else {}
-        used = data.get(day_key, {}).get("freeDaily", 0)
-        if used >= 1:
+        day_bucket = dict(data.get(day_key) or {})
+        by_style_season = dict(day_bucket.get("freeDailyByStyleSeason") or {})
+        reserved_at = dict(day_bucket.get("freeDailyReservedAt") or {})
+        used_for_key = int(by_style_season.get(quota_key, 0) or 0)
+        total_used = _free_daily_total_used(day_bucket)
+        now = time.time()
+        if used_for_key >= 1:
+            # Reclaim di una prenotazione stale: la prima richiesta è
+            # morta dopo la prenotazione senza scrivere cache né fare
+            # rollback (riavvio/timeout). L'endpoint ha già verificato
+            # che non esiste cache per questo stile/stagione. Slot
+            # legacy senza timestamp = già bloccato, quindi reclaimabile.
+            # Il reclaim non incrementa il totale: lo slot era già contato.
+            try:
+                reserved_ts = float(reserved_at.get(quota_key))
+            except (TypeError, ValueError):
+                reserved_ts = None
+            if (
+                reserved_ts is None
+                or now - reserved_ts >= FREE_DAILY_RESERVATION_STALE_SEC
+            ):
+                by_style_season[quota_key] = max(1, used_for_key)
+                reserved_at[quota_key] = now
+                day_bucket["freeDailyByStyleSeason"] = by_style_season
+                day_bucket["freeDailyReservedAt"] = reserved_at
+                day_bucket["freeDaily"] = total_used
+                data[day_key] = day_bucket
+                transaction.set(doc_ref, data, merge=True)
+                return
+            # Generazione in-flight per lo stesso stile/stagione: non è
+            # quota esaurita, quindi 409 BUSY (non 429 QUOTA) per non far
+            # scattare il paywall nel client. reason resta per i log.
+            detail = {
+                "code": "BUSY",
+                "reason": "style_season_reserved",
+                "message": "Generazione outfit già in corso per questo stile. Riprova tra pochi secondi.",
+                "feature": "freeDaily",
+                "style": normalize_stile(stile_l),
+                "season": normalize_stagione(stagione_l),
+                "limit": 1,
+                "used": used_for_key,
+                "remaining": 0,
+                "retryAfterSec": FREE_DAILY_BUSY_RETRY_AFTER_SEC,
+                "resetAtLocal": f"{day_key}T23:59:59+02:00",
+            }
+            raise HTTPException(
+                status_code=409,
+                detail=detail,
+                headers={"Retry-After": str(FREE_DAILY_BUSY_RETRY_AFTER_SEC)},
+            )
+        if total_used >= FREE_DAILY_OUTFIT_CAP:
             detail = {
                 "code": "QUOTA",
-                "message": "Hai già ottenuto il suggerimento gratuito di oggi. Torna domani o passa a Premium.",
+                "reason": "daily_cap",
+                "message": f"Hai raggiunto il limite gratuito di {FREE_DAILY_OUTFIT_CAP} outfit al giorno. Torna domani o passa a Premium.",
                 "feature": "freeDaily",
-                "limit": 1,
-                "used": used,
+                "style": normalize_stile(stile_l),
+                "season": normalize_stagione(stagione_l),
+                "limit": FREE_DAILY_OUTFIT_CAP,
+                "used": total_used,
                 "remaining": 0,
-                "resetAtLocal": f"{day_key}T23:59:59+02:00",  # mezzanotte Europe/Rome
+                "resetAtLocal": f"{day_key}T23:59:59+02:00",
             }
             raise HTTPException(status_code=429, detail=detail)
-        day_bucket = dict(data.get(day_key) or {})
-        day_bucket["freeDaily"] = used + 1
+        by_style_season[quota_key] = used_for_key + 1
+        reserved_at[quota_key] = now
+        day_bucket["freeDailyByStyleSeason"] = by_style_season
+        day_bucket["freeDailyReservedAt"] = reserved_at
+        # Contatore aggregato mantenuto per compatibilità/osservabilità.
+        day_bucket["freeDaily"] = total_used + 1
         data[day_key] = day_bucket
         transaction.set(doc_ref, data, merge=True)
 
     txn = db.transaction()
     _reserve_txn(txn, ref, day)
 
-def rollback_free_daily_if_any(userId: str):
-    """Opzionale: in caso di errore dopo la prenotazione, rimette la quota."""
+
+def rollback_free_daily_if_any(
+    userId: str,
+    stile_l: str | None = None,
+    stagione_l: str | None = None,
+):
+    """Ripristina atomicamente solo lo slot free stile/stagione fallito."""
     day = today_iso_rome()
     ref = db.collection("quota").document(userId)
-    snap = ref.get()
-    if not snap.exists:
-        return
-    data = snap.to_dict() or {}
-    if data.get(day, {}).get("freeDaily", 0) > 0:
-        data[day]["freeDaily"] = max(0, data[day]["freeDaily"] - 1)
-        ref.set(data, merge=True)
 
+    @firestore.transactional
+    def _rollback_txn(transaction, doc_ref, day_key: str):
+        snap = doc_ref.get(transaction=transaction)
+        if not snap.exists:
+            return
+        data = dict(snap.to_dict() or {})
+        day_bucket = dict(data.get(day_key) or {})
+        by_style_season = dict(day_bucket.get("freeDailyByStyleSeason") or {})
+        reserved_at = dict(day_bucket.get("freeDailyReservedAt") or {})
+        if stile_l and stagione_l:
+            quota_key = _free_daily_quota_key(stile_l, stagione_l)
+            if int(by_style_season.get(quota_key, 0) or 0) <= 0:
+                return
+            by_style_season[quota_key] = max(
+                0, int(by_style_season[quota_key]) - 1
+            )
+            reserved_at.pop(quota_key, None)
+            day_bucket["freeDailyByStyleSeason"] = by_style_season
+            day_bucket["freeDailyReservedAt"] = reserved_at
+        total_used = _free_daily_total_used(day_bucket)
+        detailed = sum(max(0, int(v or 0)) for v in by_style_season.values())
+        # Non scendere sotto il dettaglio per stile/stagione rimasto.
+        day_bucket["freeDaily"] = max(detailed, total_used - 1, 0)
+        data[day_key] = day_bucket
+        transaction.set(doc_ref, data, merge=True)
+
+    txn = db.transaction()
+    _rollback_txn(txn, ref, day)
 
 def reserve_outfit_scan_daily_or_raise(userId: str) -> dict:
     """
@@ -3860,7 +4203,7 @@ async def daily_outfit_v1_feedback(request: Request, body: DailyOutfitFeedbackIn
 @app.get("/outfit")
 async def genera_outfit(
     request: Request,
-    stile: str = Query(None, description="Ignorato per utenti free; usato solo per premium."),
+    stile: str = Query(None, description="Stile richiesto. Per free, se specificato viene onorato senza fallback; se omesso viene usato lo stile del giorno con fallback."),
     stagione: str = Query(...),
     userId: str = Query(...),
     lang: str = Query(None),
@@ -4236,11 +4579,32 @@ async def genera_outfit(
         # (continua sotto con RAMO FREE)
         # =========================
         # =========================
-        # RAMO FREE: 1 outfit/giorno, 1 stile con fallback, cache giornaliera
+        # RAMO FREE: max FREE_DAILY_OUTFIT_CAP outfit generati/giorno in
+        # totale (default 4), cache separata per stile/stagione.
+        # Stile esplicito = onorato senza fallback; stile omesso = stile
+        # del giorno con fallback deterministico (comportamento storico).
         # =========================
 
-        # 1) Scelta stile del giorno (deterministica + fallback)
-        free_choice = choose_free_style_with_fallback(userId, stagione_l)
+        requested_style = stile_l_req or None
+        if requested_style:
+            # Cache prima dell'inventario: un outfit già generato per questo
+            # stile/stagione resta valido anche se i capi cambiano dopo.
+            cached, meta = read_cached_daily_outfit(
+                userId, requested_style, stagione_l, requested_style=requested_style
+            )
+            if cached:
+                return JSONResponse(content=_free_cached_payload(
+                    cached,
+                    meta,
+                    assigned=requested_style,
+                    requested_style=requested_style,
+                    used=requested_style,
+                    fallback=False,
+                    stagione_l=stagione_l,
+                ))
+        free_choice = choose_free_style_with_fallback(
+            userId, stagione_l, requested_style=requested_style
+        )
         assigned = free_choice["assigned"]
         used = free_choice.get("used")
         fb = bool(free_choice.get("fallback", False))
@@ -4252,6 +4616,7 @@ async def genera_outfit(
                 "freeDaily": {
                     "date": free_choice["date"],
                     "assigned": assigned,
+                    "requested": requested_style,
                     "used": None,
                     "fallback": False,
                     "missingByStyle": free_choice.get("missingByStyle", {})
@@ -4259,20 +4624,55 @@ async def genera_outfit(
                 "premium": False
             })
 
-        # 3) Cache giornaliera già presente?
-        cached, meta = read_cached_daily_outfit(userId)
-        if cached:
-            cached["freeDaily"] = {
-                "date": meta.get("date"),
-                "assigned": meta.get("assignedStyle"),
-                "used": meta.get("usedStyle"),
-                "fallback": meta.get("fallback", False)
-            }
-            cached["premium"] = False
-            return JSONResponse(content=cached)
+        # Controllo esplicito (non assert: deve restare anche con python -O)
+        # prima di cache/quota. stile_l_req è già normalize_stile(stile),
+        # quindi input come "Casual" arriva qui come "casual".
+        if requested_style and normalize_stile(used) != normalize_stile(requested_style):
+            return JSONResponse(
+                content={
+                    "error": {
+                        "code": "STYLE_MISMATCH",
+                        "message": "Stile effettivo diverso da quello richiesto.",
+                        "requested": requested_style,
+                        "used": used,
+                    },
+                    "premium": False,
+                },
+                status_code=500,
+            )
 
-        # 4) Prenota slot free del giorno
-        reserve_free_daily_or_raise(userId)
+        # 3) Cache giornaliera già presente?
+        cached, meta = read_cached_daily_outfit(
+            userId, used, stagione_l, requested_style=requested_style
+        )
+        if cached:
+            return JSONResponse(content=_free_cached_payload(
+                cached,
+                meta,
+                assigned=assigned,
+                requested_style=requested_style,
+                used=used,
+                fallback=fb,
+                stagione_l=stagione_l,
+            ))
+
+        # 4) Prenota slot free del giorno. Duplicato parallelo stesso
+        # stile/stagione: attesa limitata della cache altrui, oppure
+        # generazione propria se la prima richiesta fa rollback. Tetto
+        # aggregato (reason=daily_cap): 429 immediato, nessun retry.
+        cached, meta = await _reserve_free_daily_or_wait_cache(
+            userId, used, stagione_l, requested_style=requested_style
+        )
+        if cached:
+            return JSONResponse(content=_free_cached_payload(
+                cached,
+                meta,
+                assigned=assigned,
+                requested_style=requested_style,
+                used=used,
+                fallback=fb,
+                stagione_l=stagione_l,
+            ))
 
         # 5) Genera outfit vincolato allo stile 'used'
         try:
@@ -4334,7 +4734,7 @@ async def genera_outfit(
                 )
 
             if not _outfit_core.ok:
-                rollback_free_daily_if_any(userId)
+                rollback_free_daily_if_any(userId, used, stagione_l)
                 err_msg = (
                     "Pochi articoli per generare l'outfit di oggi."
                     if _outfit_core.error == "FEW_ITEMS"
@@ -4345,8 +4745,10 @@ async def genera_outfit(
                     "freeDaily": {
                         "date": free_choice["date"],
                         "assigned": assigned,
+                        "requested": requested_style,
                         "used": None,
-                        "fallback": False
+                        "fallback": False,
+                        "season": stagione_l,
                     },
                     "premium": False
                 })
@@ -4377,14 +4779,16 @@ async def genera_outfit(
                     print(f"[ENGINE_LAB] free outfit emit skipped: {_lab_ex}")
 
             if not best:
-                rollback_free_daily_if_any(userId)
+                rollback_free_daily_if_any(userId, used, stagione_l)
                 return JSONResponse(content={
                     "error": "Impossibile generare un outfit coerente.",
                     "freeDaily": {
                         "date": free_choice["date"],
                         "assigned": assigned,
+                        "requested": requested_style,
                         "used": None,
-                        "fallback": False
+                        "fallback": False,
+                        "season": stagione_l,
                     },
                     "premium": False
                 })
@@ -4433,17 +4837,23 @@ async def genera_outfit(
             meta = {
                 "date": free_choice["date"],
                 "assignedStyle": assigned,
+                "requestedStyle": requested_style,
                 "usedStyle": stile_l,
                 "fallback": fb,
                 "stagioneAtGeneration": stagione_l,
+                "stagione": stagione_l,
+                "usedItemIds": used_ids,
                 "lang": lang
             }
             payload = dict(scelta)
+            payload["usedItemIds"] = used_ids
             payload["freeDaily"] = {
                 "date": meta["date"],
                 "assigned": assigned,
+                "requested": requested_style,
                 "used": stile_l,
-                "fallback": fb
+                "fallback": fb,
+                "season": stagione_l,
             }
             payload["premium"] = False
             payload["score"] = best_score
@@ -4475,18 +4885,25 @@ async def genera_outfit(
             # Compact mode per il ramo free (Punto 7 — facoltativo)
             if compact:
                 for k in list(payload.keys()):
-                    if k not in ("pezzoUnicoImage","topImage","bottomImage","topLayerImage","scarpeImage","descrizione","lang","freeDaily","premium","suggestionId","stylingReason","score"):
+                    if k not in ("pezzoUnicoImage","topImage","bottomImage","topLayerImage","scarpeImage","descrizione","lang","freeDaily","premium","suggestionId","stylingReason","score","usedItemIds"):
                         payload.pop(k, None)
 
-            write_cached_daily_outfit(userId, payload, meta)
+            write_cached_daily_outfit(userId, payload, meta, stile_l, stagione_l)
             return JSONResponse(content=payload)
 
         except Exception as gen_err:
-            rollback_free_daily_if_any(userId)
+            rollback_free_daily_if_any(userId, used, stagione_l)
             return JSONResponse(content={"error": str(gen_err), "premium": False}, status_code=500)
 
     # ====== Rate-limit QUOTA con header standard (Punto 6) ======
     except HTTPException as he:
+        if he.status_code == 409 and isinstance(he.detail, dict) and he.detail.get("code") == "BUSY":
+            resp = JSONResponse(content={"error": he.detail}, status_code=409)
+            retry_after = (he.headers or {}).get("Retry-After") or str(
+                he.detail.get("retryAfterSec") or FREE_DAILY_BUSY_RETRY_AFTER_SEC
+            )
+            resp.headers["Retry-After"] = str(retry_after)
+            return resp
         if he.status_code == 429 and isinstance(he.detail, dict) and he.detail.get("code") == "QUOTA":
             resp = JSONResponse(content={"error": he.detail}, status_code=429)
             limit = he.detail.get("limit", 0)
