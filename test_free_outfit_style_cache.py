@@ -766,3 +766,34 @@ def test_polling_and_stale_defaults():
     assert m.FREE_DAILY_RESERVE_RETRY_EVERY == 4
     assert m.FREE_DAILY_RESERVATION_STALE_SEC == 60
     assert m.FREE_DAILY_BUSY_RETRY_AFTER_SEC == 2
+
+
+def test_quota_txn_retry_on_contention(monkeypatch):
+    # Smoke emulatore 2026-12-09 scenario B: stili diversi in parallelo
+    # contendono quota/{userId} e Firestore abortisce il commit.
+    calls = {"n": 0}
+    monkeypatch.setattr(m.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(m, "db", type("DB", (), {"transaction": lambda self: object()})())
+
+    def flaky(txn, ref, day):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise Exception("Failed to commit transaction in 5 attempts.")
+        return "ok"
+
+    assert m._run_quota_txn_with_retry(flaky, object(), "2026-12-09") == "ok"
+    assert calls["n"] == 3
+
+
+def test_quota_txn_retry_does_not_retry_http(monkeypatch):
+    calls = {"n": 0}
+    monkeypatch.setattr(m.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(m, "db", type("DB", (), {"transaction": lambda self: object()})())
+
+    def busy(txn, ref, day):
+        calls["n"] += 1
+        raise m.HTTPException(status_code=409, detail={"code": "BUSY"})
+
+    with pytest.raises(m.HTTPException):
+        m._run_quota_txn_with_retry(busy, object(), "2026-12-09")
+    assert calls["n"] == 1

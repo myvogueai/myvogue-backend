@@ -872,6 +872,30 @@ def _free_daily_total_used(day_bucket: dict) -> int:
     return max(detailed, aggregate)
 
 
+def _run_quota_txn_with_retry(txn_fn, ref, day, attempts: int = 8):
+    """Esegue una transazione quota ritentando la contesa sullo stesso doc.
+
+    Richieste parallele per stili diversi scrivono tutte quota/{userId}:
+    Firestore può abortire il commit dopo i suoi retry interni
+    ("Failed to commit transaction in 5 attempts", visto nello smoke test
+    emulatore 2026-12-09 scenario B). Qui ritentiamo l'intera transazione
+    con backoff+jitter; HTTPException (409/429) non viene mai ritentata.
+    """
+    last_exc = None
+    for attempt in range(attempts):
+        try:
+            return txn_fn(db.transaction(), ref, day)
+        except HTTPException:
+            raise
+        except Exception as exc:  # contesa Firestore / abort transazione
+            if "Failed to commit transaction" not in str(exc) and "ABORTED" not in str(exc):
+                raise
+            last_exc = exc
+            if attempt + 1 < attempts:
+                time.sleep(min(0.05 * (2 ** attempt), 0.8) + random.uniform(0, 0.05))
+    raise last_exc
+
+
 def reserve_free_daily_or_raise(userId: str, stile_l: str, stagione_l: str):
     """
     Prenota atomicamente uno slot free del giorno.
@@ -961,8 +985,7 @@ def reserve_free_daily_or_raise(userId: str, stile_l: str, stagione_l: str):
         data[day_key] = day_bucket
         transaction.set(doc_ref, data, merge=True)
 
-    txn = db.transaction()
-    _reserve_txn(txn, ref, day)
+    _run_quota_txn_with_retry(_reserve_txn, ref, day)
 
 
 def rollback_free_daily_if_any(
@@ -1000,8 +1023,7 @@ def rollback_free_daily_if_any(
         data[day_key] = day_bucket
         transaction.set(doc_ref, data, merge=True)
 
-    txn = db.transaction()
-    _rollback_txn(txn, ref, day)
+    _run_quota_txn_with_retry(_rollback_txn, ref, day)
 
 def reserve_outfit_scan_daily_or_raise(userId: str) -> dict:
     """
